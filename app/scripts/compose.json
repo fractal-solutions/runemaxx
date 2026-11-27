@@ -1,0 +1,5 @@
+[
+  { "t": 0.1, "type": "tap", "key": "composer" },
+  { "t": 0.2, "type": "type", "text": "Refactor the retry backoff with jitter" },
+  { "t": 0.6, "type": "mark", "name": "composed" }
+]

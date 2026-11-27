@@ -1,0 +1,558 @@
+use rune::{TextEdit, Tx};
+use rune_kit::diff::{DiffState, FileDiff};
+use rune_kit::shell::PaneState;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::bridge::Bridge;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    User,
+    Assistant,
+    Tool,
+}
+
+#[derive(Clone)]
+pub struct ChatMessage {
+    pub id: String,
+    pub role: Role,
+    pub text: String,
+    pub streaming: bool,
+    pub name: String,
+    pub args: Value,
+    pub result: Option<Value>,
+    pub diff: Option<DiffPayload>,
+    pub error: Option<String>,
+}
+
+impl ChatMessage {
+    fn new(id: String, role: Role) -> Self {
+        ChatMessage {
+            id,
+            role,
+            text: String::new(),
+            streaming: false,
+            name: String::new(),
+            args: Value::Null,
+            result: None,
+            diff: None,
+            error: None,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct DiffPayload {
+    pub path: String,
+    pub before: String,
+    pub after: String,
+}
+
+pub struct AppDiff {
+    pub path: String,
+    pub state: DiffState,
+}
+
+impl AppDiff {
+    fn new(payload: &DiffPayload) -> Self {
+        AppDiff {
+            path: payload.path.clone(),
+            state: DiffState::new(vec![FileDiff::from_texts(
+                payload.path.clone(),
+                &payload.before,
+                &payload.after,
+            )]),
+        }
+    }
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionMeta {
+    pub id: String,
+    #[serde(default = "default_title")]
+    pub title: String,
+    #[serde(default)]
+    pub updated_at: u64,
+    #[serde(default)]
+    pub running: bool,
+    #[serde(default)]
+    pub preview: String,
+}
+
+fn default_title() -> String {
+    "New session".into()
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderInfo {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub default_model: String,
+    #[serde(default)]
+    pub models: Vec<String>,
+    #[serde(default)]
+    pub needs_key: bool,
+}
+
+#[derive(Clone)]
+pub struct Approval {
+    pub wire_id: u64,
+    pub id: String,
+    pub tool: String,
+    pub reason: String,
+    pub preview: String,
+}
+
+pub struct State {
+    pub cwd: String,
+    pub provider: String,
+    pub model: String,
+    pub api_key: String,
+    pub has_key: bool,
+    pub auto_approve: bool,
+    pub providers: Vec<ProviderInfo>,
+    pub sessions: Vec<SessionMeta>,
+    pub selected: String,
+    pub messages: Vec<ChatMessage>,
+    pub approvals: Vec<Approval>,
+    pub busy: bool,
+    pub status: String,
+    pub diagnostics: Vec<String>,
+    pub draft: TextEdit,
+    pub api_key_edit: TextEdit,
+    pub diff: Option<AppDiff>,
+    pub show_settings: bool,
+    pub sidebar: PaneState,
+    pub inspector: PaneState,
+    pub bridge: Option<Bridge>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        State {
+            cwd: std::env::var("QFLOW_CWD").unwrap_or_else(|_| std::env::current_dir()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| ".".into())),
+            provider: String::new(),
+            model: String::new(),
+            api_key: String::new(),
+            has_key: false,
+            auto_approve: false,
+            providers: Vec::new(),
+            sessions: Vec::new(),
+            selected: String::new(),
+            messages: Vec::new(),
+            approvals: Vec::new(),
+            busy: false,
+            status: "Connecting to qflow agent…".into(),
+            diagnostics: Vec::new(),
+            draft: TextEdit::new(""),
+            api_key_edit: TextEdit::new(""),
+            diff: None,
+            show_settings: false,
+            sidebar: PaneState::new(248.0).range(180.0, 420.0),
+            inspector: PaneState::new(380.0).range(260.0, 640.0),
+            bridge: None,
+        }
+    }
+}
+
+fn text(value: &Value, key: &str) -> String {
+    value.get(key).and_then(Value::as_str).unwrap_or("").to_owned()
+}
+
+fn bool_value(value: &Value, key: &str) -> bool {
+    value.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// Wire tool names use `[A-Za-z0-9_-]` for OpenAI-compatible providers; show dots in the UI.
+pub fn tool_label(name: &str) -> String {
+    name.replacen('_', ".", 1)
+}
+
+pub fn push_diagnostic(state: &mut State, message: impl Into<String>) {
+    let message = message.into().trim().to_owned();
+    if message.is_empty() {
+        return;
+    }
+    state.diagnostics.push(message);
+    if state.diagnostics.len() > 200 {
+        state.diagnostics.remove(0);
+    }
+}
+
+pub fn clear_diagnostics(state: &mut State) {
+    state.diagnostics.clear();
+    state.status = "Diagnostics cleared".into();
+}
+
+pub fn diagnostics_text(state: &State) -> String {
+    state.diagnostics.join("\n")
+}
+
+fn upsert_session(sessions: &mut Vec<SessionMeta>, value: &Value) {
+    let Ok(meta) = serde_json::from_value::<SessionMeta>(value.clone()) else { return };
+    if let Some(existing) = sessions.iter_mut().find(|s| s.id == meta.id) {
+        *existing = meta;
+    } else {
+        sessions.push(meta);
+    }
+}
+
+fn apply_config(state: &mut State, value: &Value) {
+    if let Some(provider) = value.get("provider").and_then(Value::as_str) {
+        state.provider = provider.to_owned();
+    }
+    if let Some(model) = value.get("model").and_then(Value::as_str) {
+        state.model = model.to_owned();
+    }
+    if let Some(cwd) = value.get("cwd").and_then(Value::as_str) {
+        state.cwd = cwd.to_owned();
+    }
+    if let Some(has_key) = value.get("hasKey").and_then(Value::as_bool) {
+        state.has_key = has_key;
+    }
+    if let Some(auto) = value.get("autoApprove").and_then(Value::as_bool) {
+        state.auto_approve = auto;
+    }
+}
+
+fn message_from_value(value: &Value) -> Option<ChatMessage> {
+    let id = text(value, "id");
+    let id = if id.is_empty() { format!("m-{}", value.get("role")?) } else { id };
+    let role = match text(value, "role").as_str() {
+        "user" => Role::User,
+        "tool" => Role::Tool,
+        _ => Role::Assistant,
+    };
+    let mut message = ChatMessage::new(id, role);
+    message.text = text(value, "text");
+    message.streaming = bool_value(value, "streaming");
+    message.name = text(value, "name");
+    message.args = value.get("args").cloned().unwrap_or(Value::Null);
+    message.result = value.get("result").cloned();
+    message.error = value.get("error").and_then(Value::as_str).map(str::to_owned);
+    message.diff = value.get("diff").and_then(Value::as_object).map(|diff| DiffPayload {
+        path: text(&Value::Object(diff.clone()), "path"),
+        before: text(&Value::Object(diff.clone()), "before"),
+        after: text(&Value::Object(diff.clone()), "after"),
+    });
+    Some(message)
+}
+
+/// Apply one agent → UI event.
+pub fn apply_event(state: &mut State, method: &str, params: &Value) {
+    match method {
+        "config.changed" => apply_config(state, params),
+        "session.added" | "session.updated" => upsert_session(&mut state.sessions, params),
+        "turn.start" => {
+            state.busy = true;
+            state.status = "qflow is working…".into();
+            if state.selected.is_empty() {
+                state.selected = text(params, "sessionId");
+            }
+        }
+        "assistant.start" => {
+            let id = text(params, "id");
+            let mut message = ChatMessage::new(id, Role::Assistant);
+            message.streaming = true;
+            state.messages.push(message);
+        }
+        "assistant.delta" => {
+            let id = text(params, "id");
+            let delta = text(params, "delta");
+            if let Some(message) = state.messages.iter_mut().rev().find(|m| m.id == id && m.role == Role::Assistant) {
+                message.text.push_str(&delta);
+            }
+        }
+        "assistant.end" => {
+            let id = text(params, "id");
+            if let Some(message) = state.messages.iter_mut().rev().find(|m| m.id == id && m.role == Role::Assistant) {
+                message.text = text(params, "text");
+                message.streaming = false;
+            }
+        }
+        "tool.start" => {
+            let mut message = ChatMessage::new(text(params, "id"), Role::Tool);
+            message.name = text(params, "name");
+            message.args = params.get("args").cloned().unwrap_or(Value::Null);
+            state.messages.push(message);
+        }
+        "tool.end" => {
+            let id = text(params, "id");
+            let diff = params.get("diff").and_then(Value::as_object).map(|d| DiffPayload {
+                path: text(&Value::Object(d.clone()), "path"),
+                before: text(&Value::Object(d.clone()), "before"),
+                after: text(&Value::Object(d.clone()), "after"),
+            });
+            if let Some(message) = state.messages.iter_mut().rev().find(|m| m.id == id && m.role == Role::Tool) {
+                message.result = params.get("result").cloned();
+                message.error = params.get("error").and_then(Value::as_str).map(str::to_owned);
+                message.diff = diff.clone();
+            }
+            if let Some(error) = params.get("error").and_then(Value::as_str) {
+                push_diagnostic(state, format!("{}: {}", tool_label(&text(params, "name")), error));
+            }
+            if let Some(payload) = diff {
+                state.diff = Some(AppDiff::new(&payload));
+                state.status = format!("Changed {}", payload.path);
+            }
+        }
+        "turn.end" => {
+            state.busy = false;
+            state.status = if bool_value(params, "ok") {
+                "Done".into()
+            } else {
+                let error = text(params, "error");
+                push_diagnostic(state, format!("Turn failed: {error}"));
+                format!("Error: {error}")
+            };
+            upsert_session(&mut state.sessions, &json!({
+                "id": text(params, "sessionId"),
+                "title": state.selected.clone(),
+                "running": false,
+            }));
+        }
+        _ => {}
+    }
+}
+
+/// Apply an agent → UI request (currently only approval gates).
+pub fn apply_server_request(state: &mut State, wire_id: u64, method: &str, params: &Value) {
+    if method != "approval.request" {
+        return;
+    }
+    state.approvals.push(Approval {
+        wire_id,
+        id: text(params, "id"),
+        tool: text(params, "tool"),
+        reason: text(params, "reason"),
+        preview: text(params, "preview"),
+    });
+    state.busy = true;
+    state.status = format!("Approval required: {}", tool_label(&text(params, "tool")));
+}
+
+/// Apply a UI → agent response, identified by the request method.
+pub fn apply_response(
+    state: &mut State,
+    method: &str,
+    _id: u64,
+    ok: bool,
+    result: &Value,
+    error: Option<&str>,
+) {
+    if !ok {
+        let message = format!("{} failed: {}", method, error.unwrap_or("unknown error"));
+        push_diagnostic(state, &message);
+        state.status = message;
+        state.busy = false;
+        return;
+    }
+    match method {
+        "initialize" => {
+            if let Some(providers) = result.get("providers").and_then(Value::as_array) {
+                state.providers = providers.iter().filter_map(|p| serde_json::from_value(p.clone()).ok()).collect();
+            }
+            if let Some(config) = result.get("config") {
+                apply_config(state, config);
+            }
+            state.status = "Ready · qflow agent connected".into();
+        }
+        "config.set" => {
+            if let Some(config) = result.get("config") {
+                apply_config(state, config);
+            } else {
+                apply_config(state, result);
+            }
+            state.status = "Configuration updated".into();
+        }
+        "session.list" => {
+            if let Some(list) = result.as_array() {
+                state.sessions = list.iter().filter_map(|s| serde_json::from_value(s.clone()).ok()).collect();
+                if state.selected.is_empty() {
+                    state.selected = state.sessions.first().map(|s| s.id.clone()).unwrap_or_default();
+                }
+                if !state.selected.is_empty() {
+                    if let Some(bridge) = state.bridge.clone() {
+                        bridge.request("session.get", json!({ "id": state.selected }));
+                    }
+                }
+            }
+        }
+        "session.get" => {
+            if let Some(messages) = result.get("messages").and_then(Value::as_array) {
+                state.messages = messages.iter().filter_map(message_from_value).collect();
+            }
+        }
+        "session.new" => upsert_session(&mut state.sessions, result),
+        "session.updated" => upsert_session(&mut state.sessions, result),
+        "prompt" => {
+            state.busy = true;
+            state.status = "qflow is working…".into();
+        }
+        "cancel" => state.status = "Stopped".into(),
+        _ => {}
+    }
+}
+
+fn bridge(state: &mut State) -> Option<Bridge> {
+    state.bridge.clone()
+}
+
+pub fn send_prompt(state: &mut State, _tx: &mut Tx) {
+    let body = state.draft.text.trim().to_owned();
+    if body.is_empty() || state.busy {
+        return;
+    }
+    let session_id = state.selected.clone();
+    state.messages.push(ChatMessage {
+        id: format!("local-{}", now()),
+        role: Role::User,
+        text: body.clone(),
+        ..ChatMessage::new(String::new(), Role::User)
+    });
+    state.draft = TextEdit::new("");
+    state.busy = true;
+    state.status = "qflow is working…".into();
+    if let Some(bridge) = bridge(state) {
+        bridge.request("prompt", json!({ "sessionId": session_id, "text": body }));
+    }
+}
+
+pub fn new_session(state: &mut State) {
+    if let Some(bridge) = bridge(state) {
+        bridge.request("session.new", json!({}));
+    }
+}
+
+pub fn select_session(state: &mut State, id: String) {
+    if state.selected == id {
+        return;
+    }
+    state.selected = id.clone();
+    state.messages.clear();
+    state.diff = None;
+    if let Some(bridge) = bridge(state) {
+        bridge.request("session.get", json!({ "id": id }));
+    }
+}
+
+pub fn delete_session(state: &mut State, id: String) {
+    if let Some(bridge) = bridge(state) {
+        bridge.request("session.delete", json!({ "id": id }));
+    }
+    state.sessions.retain(|session| session.id != id);
+    if state.selected == id {
+        state.selected = state.sessions.first().map(|s| s.id.clone()).unwrap_or_default();
+        state.messages.clear();
+    }
+}
+
+pub fn stop(state: &mut State) {
+    if let Some(bridge) = bridge(state) {
+        bridge.request("cancel", json!({ "id": state.selected.clone() }));
+    }
+    state.status = "Stopping…".into();
+}
+
+pub fn answer_approval(state: &mut State, index: usize, approved: bool, always: bool) {
+    if let Some(approval) = state.approvals.get(index).cloned() {
+        if let Some(bridge) = bridge(state) {
+            bridge.respond(approval.wire_id, true, json!({ "approved": approved, "always": always }));
+        }
+        state.approvals.remove(index);
+        state.status = if approved { "Approved".into() } else { "Denied".into() };
+        state.busy = false;
+    }
+}
+
+pub fn set_provider(state: &mut State, provider: String) {
+    let model = state.providers.iter().find(|p| p.id == provider)
+        .map(|p| p.default_model.clone())
+        .unwrap_or_default();
+    if let Some(bridge) = bridge(state) {
+        bridge.request("config.set", json!({ "provider": provider, "model": model }));
+    }
+}
+
+pub fn set_model(state: &mut State, model: String) {
+    if let Some(bridge) = bridge(state) {
+        bridge.request("config.set", json!({ "model": model }));
+    }
+}
+
+pub fn save_api_key(state: &mut State) {
+    let key = state.api_key_edit.text.to_string();
+    state.api_key_edit = TextEdit::new("");
+    if let Some(bridge) = bridge(state) {
+        bridge.request("config.set", json!({ "apiKey": key }));
+    }
+}
+
+pub fn toggle_auto_approve(state: &mut State) {
+    let next = !state.auto_approve;
+    if let Some(bridge) = bridge(state) {
+        bridge.request("config.set", json!({ "autoApprove": next }));
+    }
+}
+
+pub fn open_diff(state: &mut State, payload: &DiffPayload) {
+    state.diff = Some(AppDiff::new(payload));
+}
+
+pub fn close_diff(state: &mut State) {
+    state.diff = None;
+}
+
+fn now() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
+/// Snapshot seed: a short conversation with a tool result.
+pub fn seed_chat(state: &mut State) {
+    state.status = "Ready · demo session".into();
+    state.provider = "deepseek".into();
+    state.model = "deepseek-chat".into();
+    state.has_key = true;
+    state.sessions = vec![
+        SessionMeta { id: "demo-1".into(), title: "Add retry jitter".into(), updated_at: 2, running: false, preview: "Done".into() },
+        SessionMeta { id: "demo-2".into(), title: "Inspect auth flow".into(), updated_at: 1, running: false, preview: "Found it".into() },
+    ];
+    state.selected = "demo-1".into();
+    state.messages = vec![
+        ChatMessage { id: "u1".into(), role: Role::User, text: "Add jitter to the retry backoff in src/net/backoff.rs".into(), ..ChatMessage::new("u1".into(), Role::User) },
+        ChatMessage { id: "a1".into(), role: Role::Assistant, text: "I’ll read the current backoff implementation first, then patch the delay calculation.\n\nThe change adds a small random component so clients that failed together do not retry in lockstep.".into(), ..ChatMessage::new("a1".into(), Role::Assistant) },
+        ChatMessage { id: "t1".into(), role: Role::Tool, text: String::new(), streaming: false, name: "repo_read_file".into(), args: json!({"path":"src/net/backoff.rs"}), result: Some(json!({"bytes":412})), diff: None, error: None },
+    ];
+    state.draft = TextEdit::new("Looks good, run the tests");
+}
+
+pub fn seed_approval(state: &mut State) {
+    seed_chat(state);
+    state.approvals.push(Approval {
+        wire_id: 1,
+        id: "approval-1".into(),
+        tool: "repo_edit_file".into(),
+        reason: "Edit src/net/backoff.rs".into(),
+        preview: "replace 86 chars with 164".into(),
+    });
+    state.status = "Approval required: repo.edit_file".into();
+    push_diagnostic(state, "Demo: approval required for repo_edit_file");
+}
+
+pub fn seed_diff(state: &mut State) {
+    seed_chat(state);
+    state.diff = Some(AppDiff::new(&DiffPayload {
+        path: "src/net/backoff.rs".into(),
+        before: "fn backoff(attempt: u32) -> Duration {\n    Duration::from_millis(100 * 2u64.pow(attempt))\n}\n".into(),
+        after: "fn backoff(attempt: u32) -> Duration {\n    let base = 100 * 2u64.pow(attempt);\n    let jitter = rand::thread_rng().gen_range(0..=base / 5);\n    Duration::from_millis(base + jitter)\n}\n".into(),
+    }));
+}

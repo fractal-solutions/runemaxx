@@ -1,0 +1,16 @@
+{
+  "name": "qflow-rune-agent",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "agent": "bun run agent/main.ts",
+    "agent:mock": "bun run agent/mock-main.ts",
+    "selftest": "bun run agent/selftest.ts",
+    "start": "bun run scripts/start.ts",
+    "app": "cargo run --manifest-path app/Cargo.toml",
+    "app:release": "cargo build --release --manifest-path app/Cargo.toml"
+  },
+  "dependencies": {
+    "@fractal-solutions/qflow": "^2.0.0-canary.4"
+  }
+}

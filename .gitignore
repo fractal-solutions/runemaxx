@@ -1,0 +1,9 @@
+/target/
+/app/target/
+*.log
+node_modules/
+vendor/rune/
+
+.env
+.env.*
+!.env.example

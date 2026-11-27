@@ -1,0 +1,203 @@
+/**
+ * A qflow AsyncNode that drives a native-tool-call agent loop.
+ *
+ * qflow supplies the flow orchestration, LLM adapters/events, tool contracts
+ * and capability grants. Native tool calls (instead of AgentEngine's JSON-in-
+ * a-prompt protocol) keep assistant text streamable and work across
+ * OpenAI-compatible, DeepSeek and Anthropic providers.
+ */
+import { AsyncNode } from '@fractal-solutions/qflow';
+import { LLMNode, registerLLMAdapter } from '@fractal-solutions/qflow/llm';
+import type { ToolRegistry } from '@fractal-solutions/qflow/tool-spec';
+import type { Channel } from './protocol';
+import type { AgentConfig } from './config';
+import { llmOptions } from './config';
+import { errorMessage } from './protocol';
+
+export interface SessionLike {
+  id: string;
+  llmMessages: any[];
+}
+
+export interface AgentDeps {
+  channel: Channel;
+  llm: LLMNode;
+  session: SessionLike;
+  registry: ToolRegistry;
+  config: () => AgentConfig;
+  emit: (method: string, params: Record<string, unknown>) => void;
+}
+
+/** Offline adapter so the whole UI/protocol can be exercised without a key. */
+class MockAdapter {
+  id = 'mock';
+  capabilities = { streaming: true, toolCalls: true, structuredOutput: true, reasoning: false, tokenUsage: true, cost: false };
+
+  async complete(request: any) {
+    const messages = request.messages ?? [];
+    const last = messages[messages.length - 1];
+    const hasToolResult = last?.role === 'tool';
+    const userText = String([...messages].reverse().find((m: any) => m.role === 'user')?.content ?? '');
+    if (hasToolResult) {
+      return {
+        text: 'Done. I inspected the workspace; the agent bridge and its tool loop are wired correctly.',
+        toolCalls: [],
+        usage: { prompt_tokens: 120, completion_tokens: 40 },
+      };
+    }
+    if (/write|edit/i.test(userText)) {
+      return {
+        text: 'I’ll write a small note to verify the approval gate.',
+        toolCalls: [{
+          id: 'mock-write',
+          type: 'function',
+          function: {
+            name: 'repo_write_file',
+            arguments: JSON.stringify({ path: '.selftest-tmp.txt', content: 'qflow selftest\n' }),
+          },
+        }],
+        usage: { prompt_tokens: 90, completion_tokens: 25 },
+      };
+    }
+    return {
+      text: 'I’ll inspect the workspace first.',
+      toolCalls: [{
+        id: 'mock-call-1',
+        type: 'function',
+        function: { name: 'repo_read_file', arguments: JSON.stringify({ path: 'package.json' }) },
+      }],
+      usage: { prompt_tokens: 80, completion_tokens: 20 },
+    };
+  }
+
+  async stream(request: any, context: any = {}) {
+    const result = await this.complete(request);
+    const parts = result.text.match(/[\s\S]{1,7}/g) ?? [];
+    let accumulated = '';
+    for (let index = 0; index < parts.length; index += 1) {
+      accumulated += parts[index];
+      context.onDelta?.({ delta: parts[index], text: accumulated, index, raw: null });
+    }
+    return result;
+  }
+}
+
+let mockRegistered = false;
+export function ensureMockAdapter(): void {
+  if (mockRegistered) return;
+  registerLLMAdapter('mock', new MockAdapter());
+  mockRegistered = true;
+}
+
+export function createLLM(config: AgentConfig): LLMNode {
+  if (config.mock) ensureMockAdapter();
+  return new LLMNode({
+    ...llmOptions(config),
+    ...(config.mock ? { provider: 'mock' } : {}),
+  });
+}
+
+export class CodingAgentNode extends AsyncNode {
+  readonly controller: AbortController;
+
+  constructor(private readonly deps: AgentDeps) {
+    super();
+    this.controller = new AbortController();
+  }
+
+  cancel(): void {
+    this.controller.abort(new Error('Cancelled by user'));
+  }
+
+  async execAsync(_prepRes: any, _shared: any, observer: any = {}): Promise<string> {
+    const { session, registry, config, emit } = this.deps;
+    const signal = this.controller.signal;
+    const tools = registry.llmTools();
+    let finalText = '';
+
+    for (let step = 0; step < Math.max(1, config().maxSteps); step += 1) {
+      if (signal.aborted) throw new Error('Cancelled by user');
+
+      const messageId = crypto.randomUUID();
+      emit('assistant.start', { sessionId: session.id, id: messageId });
+      this.deps.llm.setParams({
+        messages: session.llmMessages,
+        tools,
+        toolChoice: 'auto',
+        signal,
+        onDelta: ({ delta }: { delta: string }) => {
+          if (delta) emit('assistant.delta', { sessionId: session.id, id: messageId, delta });
+        },
+        onReasoning: ({ delta }: { delta: string }) => {
+          if (delta) emit('assistant.reasoning', { sessionId: session.id, id: messageId, delta });
+        },
+      });
+
+      const result = await this.deps.llm.runAsync({}, observer);
+      const text: string = result?.text ?? '';
+      finalText = text;
+      emit('assistant.end', {
+        sessionId: session.id,
+        id: messageId,
+        text,
+        reasoning: result?.reasoning ?? '',
+        usage: result?.usage ?? null,
+      });
+
+      const toolCalls: any[] = result?.toolCalls ?? [];
+      const assistantMessage: any = { role: 'assistant', content: text || null };
+      if (toolCalls.length) {
+        assistantMessage.tool_calls = toolCalls.map(call => ({
+          id: call.id ?? crypto.randomUUID(),
+          type: 'function',
+          function: { name: call.function.name, arguments: call.function.arguments },
+        }));
+      }
+      session.llmMessages.push(assistantMessage);
+
+      if (!toolCalls.length) break;
+
+      for (const call of toolCalls) {
+        if (signal.aborted) throw new Error('Cancelled by user');
+        const id = call.id ?? crypto.randomUUID();
+        const name: string = call.function.name;
+        let args: Record<string, unknown> = {};
+        try {
+          const raw = call.function.arguments;
+          args = typeof raw === 'string' ? JSON.parse(raw || '{}') : raw ?? {};
+        } catch (error) {
+          args = { _invalidArguments: errorMessage(error) };
+        }
+        emit('tool.start', { sessionId: session.id, id, name, args });
+
+        try {
+          const outcome = await registry.execute(name, args, {
+            signal,
+            shared: { sessionId: session.id },
+          });
+          const resultValue = outcome.result ?? null;
+          emit('tool.end', {
+            sessionId: session.id,
+            id,
+            name,
+            result: resultValue,
+            diff: resultValue?.diff ?? null,
+          });
+          session.llmMessages.push({
+            role: 'tool',
+            tool_call_id: id,
+            content: JSON.stringify(resultValue ?? {}).slice(0, 20000),
+          });
+        } catch (error) {
+          const message = errorMessage(error);
+          emit('tool.end', { sessionId: session.id, id, name, error: message });
+          session.llmMessages.push({ role: 'tool', tool_call_id: id, content: `Error: ${message}` });
+        }
+      }
+    }
+
+    return finalText;
+  }
+}
+
+export { errorMessage };
