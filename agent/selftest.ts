@@ -1,13 +1,28 @@
 /** End-to-end protocol smoke test for the runemaxx agent (mock provider, no API key). */
 import { spawn } from 'node:child_process';
+import { mkdtempSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const root = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
+const tempHome = mkdtempSync(join(tmpdir(), 'runemaxx-selftest-'));
+const maxxHome = join(tempHome, 'MAXX');
 
 const child = spawn(
   process.execPath,
   [new URL('./main.ts', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')],
   {
-    cwd: new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'),
-    env: { ...process.env, QFLOW_MOCK: '1', QFLOW_CWD: process.cwd() },
+    cwd: root,
+    env: {
+      ...process.env,
+      HOME: tempHome,
+      USERPROFILE: tempHome,
+      RUNEMAX_HOME: maxxHome,
+      QFLOW_MOCK: '1',
+      QFLOW_CWD: root,
+      QFLOW_AUTO_APPROVE: '0',
+    },
     stdio: ['pipe', 'pipe', 'pipe'],
   },
 );
@@ -38,7 +53,9 @@ child.stdout.on('data', chunk => {
       events.push({ method: msg.method, params: msg.params });
     } else if (msg.t === 'req') {
       if (msg.method === 'approval.request') approvals.push({ method: msg.method, params: msg.params });
-      child.stdin.write(`${JSON.stringify({ t: 'res', id: msg.id, ok: true, result: { approved: true, always: false } })}\n`);
+      // Destructive commands must be denied so the test proves they never execute.
+      const approved = msg.method === 'approval.request' ? !msg.params?.dangerous : true;
+      child.stdin.write(`${JSON.stringify({ t: 'res', id: msg.id, ok: true, result: { approved, always: false } })}\n`);
     }
   }
 });
@@ -70,9 +87,18 @@ function waitFor(method: string, timeoutMs = 15000): Promise<any> {
   });
 }
 
+function resetLog(): void {
+  events.length = 0;
+  approvals.length = 0;
+}
+
 try {
   const init = await request('initialize');
   if (!init.tools.some((t: any) => t.name === 'repo_read_file')) throw new Error('repo_read_file tool missing');
+  if (init.config.maxxHome !== maxxHome) throw new Error('RUNEMAX_HOME was not applied');
+  const firstWorkspace = await request('workspace.list');
+  if (!Array.isArray(firstWorkspace.projects)) throw new Error('workspace.list has no projects');
+
   const session = await request('session.new');
   await request('prompt', { sessionId: session.id, text: 'Inspect package.json and report back.' });
   const end = await waitFor('turn.end');
@@ -85,19 +111,45 @@ try {
   if (!readToolEnd || readToolEnd.params.error) throw new Error('repo_read_file did not execute');
   if (readToolEnd.params.result?.path !== 'package.json') throw new Error('unexpected read_file result');
 
-  events.length = 0;
+  resetLog();
   await request('prompt', { sessionId: session.id, text: 'Write the approval-gate note.' });
   const writeEnd = await waitFor('turn.end');
   if (!writeEnd.ok) throw new Error(`write turn failed: ${writeEnd.error}`);
   const approval = approvals.find(a => a.params?.tool === 'repo_write_file');
-  if (!approval) throw new Error('no approval.request for repo.write_file');
+  if (!approval) throw new Error('no approval.request for repo_write_file');
+  if (approval.params.dangerous) throw new Error('file write was marked dangerous');
   if (approval.params.args?.path !== '.selftest-tmp.txt') throw new Error('approval path mismatch');
   const writeToolEnd = events.find(e => e.method === 'tool.end' && e.params.name === 'repo_write_file');
   if (!writeToolEnd?.params.diff) throw new Error('write tool returned no diff');
 
+  const autoSession = await request('session.setApproval', { sessionId: session.id, mode: 'auto' });
+  if (autoSession.approvalMode !== 'auto') throw new Error('session approval mode was not set');
+  resetLog();
+  await request('prompt', { sessionId: session.id, text: 'Run dangerous rm -rf cleanup.' });
+  const dangerousEnd = await waitFor('turn.end');
+  if (!dangerousEnd.ok) throw new Error(`dangerous turn failed: ${dangerousEnd.error}`);
+  const dangerousApproval = approvals.find(a => a.params?.tool === 'repo_shell');
+  if (!dangerousApproval?.params.dangerous) throw new Error('dangerous shell command did not ask');
+  const shellEnd = events.find(e => e.method === 'tool.end' && e.params.name === 'repo_shell');
+  if (!shellEnd?.params.error) throw new Error('denied dangerous command executed');
+
+  const locked = await request('session.setApproval', { sessionId: session.id, mode: 'locked' });
+  if (locked.approvalMode !== 'locked') throw new Error('locked approval mode was not set');
+
+  const created = await request('workspace.create', { name: 'Demo Project' });
+  if (created.name !== 'Demo Project' || created.cwd !== created.path) throw new Error('project creation failed');
+  const listed = await request('workspace.list');
+  if (!listed.projects.some((p: any) => p.name === 'Demo Project')) throw new Error('new project missing from list');
+
+  const secondHome = join(tempHome, 'MAXX-next');
+  const moved = await request('config.set', { maxxHome: secondHome });
+  if (moved.maxxHome !== secondHome || moved.cwd !== secondHome) throw new Error('MAXX home was not settable');
+  const emptyList = await request('workspace.list');
+  if (emptyList.projects.length !== 0) throw new Error('new MAXX home was not empty');
+
   console.log(
-    `PASS: mock turn completed (${deltas.length} deltas, tool=${toolStart.params.name}); ` +
-    `approval.gate=${approval.params.tool}, diff=${writeToolEnd.params.diff.path}`,
+    `PASS: mock turn (${deltas.length} deltas), approval gate=${approval.params.tool}, ` +
+    `dangerous gate=${dangerousApproval.params.tool}, mode=locked, project + MAXX home settable`,
   );
 } catch (error) {
   failed = true;
@@ -107,9 +159,8 @@ try {
     await request('shutdown');
   } catch {}
   child.kill();
-  await rm(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1') + '/.selftest-tmp.txt', {
-    force: true,
-  });
+  await rm(root + '/.selftest-tmp.txt', { force: true });
+  await rm(tempHome, { recursive: true, force: true });
 }
 
 process.exit(failed ? 1 : 0);

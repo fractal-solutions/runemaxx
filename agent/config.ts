@@ -1,4 +1,7 @@
-/** Provider-neutral model configuration. Every provider goes through qflow's LLMNode adapters. */
+/** Provider-neutral configuration. Every provider goes through qflow's LLMNode adapters. */
+import { mkdirSync, readFileSync, writeFileSync, promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 export interface ProviderPreset {
   id: string;
@@ -73,7 +76,7 @@ export const PROVIDERS: ProviderPreset[] = [
 ];
 
 export function providerById(id: string): ProviderPreset {
-  return PROVIDERS.find(p => p.id === id) ?? PROVIDERS[0];
+  return PROVIDERS.find(p => p.id === id) ?? PROVIDERS[0]!;
 }
 
 export interface AgentConfig {
@@ -81,25 +84,94 @@ export interface AgentConfig {
   model: string;
   apiKey: string;
   baseUrl: string;
+  /** Active project directory: a child of maxxHome by default. */
   cwd: string;
+  /** Parent folder that holds all runemaxx projects. */
+  maxxHome: string;
   autoApprove: boolean;
   maxSteps: number;
   mock: boolean;
 }
 
+export interface ProjectInfo {
+  name: string;
+  path: string;
+}
+
 const env = (name?: string): string => (name ? Bun.env[name] ?? '' : '');
 
+/** `~/runemaxx` unless RUNEMAX_HOME is set in .env. */
+export function defaultMaxxHome(): string {
+  const configured = env('RUNEMAX_HOME').trim();
+  if (configured) return path.resolve(configured);
+  const home = env('USERPROFILE') || env('HOME') || os.homedir();
+  return path.resolve(home, 'runemaxx');
+}
+
+interface StoredSettings {
+  provider?: string;
+  model?: string;
+  apiKey?: string;
+  baseUrl?: string;
+  maxxHome?: string;
+  cwd?: string;
+  autoApprove?: boolean;
+  maxSteps?: number;
+}
+
+/** Settings live outside the projects folder, so changing that folder cannot lose them. */
+function settingsPath(): string {
+  const home = env('USERPROFILE') || env('HOME') || os.homedir();
+  return path.join(home, '.runemaxx', 'settings.json');
+}
+
+function readSettings(): StoredSettings {
+  try {
+    const parsed = JSON.parse(readFileSync(settingsPath(), 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed as StoredSettings : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveSettings(config: AgentConfig): void {
+  const file = settingsPath();
+  mkdirSync(path.dirname(file), { recursive: true });
+  const stored: StoredSettings = {
+    provider: config.provider,
+    model: config.model,
+    apiKey: config.apiKey,
+    baseUrl: config.baseUrl,
+    maxxHome: config.maxxHome,
+    cwd: config.cwd,
+    autoApprove: config.autoApprove,
+    maxSteps: config.maxSteps,
+  };
+  writeFileSync(file, `${JSON.stringify(stored, null, 2)}\n`, 'utf8');
+}
+
+export function insideDirectory(root: string, candidate: string): boolean {
+  const rootKey = path.resolve(root).toLowerCase();
+  const candidateKey = path.resolve(candidate).toLowerCase();
+  return candidateKey === rootKey || candidateKey.startsWith(`${rootKey}${path.sep}`);
+}
+
 export function configFromEnv(): AgentConfig {
-  const providerId = env('QFLOW_PROVIDER') || (env('DEEPSEEK_API_KEY') ? 'deepseek' : 'openai-compatible');
+  const stored = readSettings();
+  const providerId = env('QFLOW_PROVIDER') || stored.provider || (env('DEEPSEEK_API_KEY') ? 'deepseek' : 'openai-compatible');
   const preset = providerById(providerId);
+  const maxxHome = path.resolve(env('RUNEMAX_HOME').trim() || stored.maxxHome || defaultMaxxHome());
+  mkdirSync(maxxHome, { recursive: true });
+  const storedCwd = stored.cwd && insideDirectory(maxxHome, stored.cwd) ? path.resolve(stored.cwd) : maxxHome;
   return {
     provider: preset.id,
-    model: env('QFLOW_MODEL') || preset.defaultModel,
-    apiKey: env(preset.apiKeyEnv) || env('OPENAI_API_KEY') || env('DEEPSEEK_API_KEY') || '',
-    baseUrl: env(preset.baseUrlEnv) || preset.baseUrl || '',
-    cwd: env('QFLOW_CWD') || process.cwd(),
-    autoApprove: env('QFLOW_AUTO_APPROVE') === '1',
-    maxSteps: Number(env('QFLOW_MAX_STEPS') || 40),
+    model: env('QFLOW_MODEL') || stored.model || preset.defaultModel,
+    apiKey: env(preset.apiKeyEnv) || stored.apiKey || env('OPENAI_API_KEY') || env('DEEPSEEK_API_KEY') || '',
+    baseUrl: env(preset.baseUrlEnv) || stored.baseUrl || preset.baseUrl || '',
+    cwd: env('QFLOW_CWD') ? path.resolve(env('QFLOW_CWD')) : storedCwd,
+    maxxHome,
+    autoApprove: env('QFLOW_AUTO_APPROVE') === '1' || stored.autoApprove === true,
+    maxSteps: Number(env('QFLOW_MAX_STEPS') || stored.maxSteps || 40),
     mock: env('QFLOW_MOCK') === '1',
   };
 }
@@ -122,9 +194,44 @@ export function publicConfig(config: AgentConfig) {
     provider: config.provider,
     model: config.model,
     cwd: config.cwd,
+    maxxHome: config.maxxHome,
+    hasKey: Boolean(config.apiKey) || config.provider === 'ollama',
     autoApprove: config.autoApprove,
     maxSteps: config.maxSteps,
     mock: config.mock,
-    hasKey: Boolean(config.apiKey) || config.provider === 'ollama',
   };
+}
+
+/** Direct child folders of runemaxx home. These are the user's projects. */
+export async function listProjects(home: string): Promise<ProjectInfo[]> {
+  try {
+    const entries = await fs.readdir(home, { withFileTypes: true });
+    return entries
+      .filter(entry => entry.isDirectory() && !entry.name.startsWith('.'))
+      .map(entry => ({ name: entry.name, path: path.join(home, entry.name) }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  } catch {
+    return [];
+  }
+}
+
+/** Create a project folder under runemaxx home; never accepts separators from the model/UI. */
+export async function createProject(home: string, input: string): Promise<ProjectInfo> {
+  const clean = input
+    .trim()
+    .replace(/[^a-zA-Z0-9._ -]/g, '-')
+    .replace(/^[-.\s]+|[-.\s]+$/g, '');
+  if (!clean || clean === '.' || clean === '..') throw new Error('Enter a project folder name.');
+  const target = path.join(home, clean);
+  await fs.mkdir(target, { recursive: true });
+  return { name: clean, path: target };
+}
+
+/** Resolve and create a new MAXX home. Never returns a path outside the chosen folder. */
+export function setMaxxHome(input: string): string {
+  const clean = input.trim();
+  if (!clean) throw new Error('Enter a folder for MAXX projects.');
+  const target = path.resolve(clean);
+  mkdirSync(target, { recursive: true });
+  return target;
 }

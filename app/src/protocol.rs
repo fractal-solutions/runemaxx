@@ -33,6 +33,7 @@ impl Wire {
         Wire::Res { id, ok, result, error }
     }
 
+    #[allow(dead_code)]
     pub fn event(method: impl Into<String>, params: Value) -> Self {
         Wire::Evt { method: method.into(), params }
     }

@@ -19,6 +19,7 @@ use crate::{
 /// Owns the Bun/qflow child process and its newline-delimited JSON channel.
 /// All process I/O happens on worker threads; the UI only sees `AppHandle` updates.
 #[derive(Clone)]
+#[allow(dead_code)]
 pub struct Bridge {
     writer: Arc<Mutex<BufWriter<ChildStdin>>>,
     child: Arc<Mutex<Child>>,
@@ -31,13 +32,12 @@ impl Bridge {
         let manifest = env!("CARGO_MANIFEST_DIR");
         let default_agent = format!("{manifest}/../agent/main.ts");
         let agent = std::env::var("QFLOW_AGENT").unwrap_or(default_agent);
-        let cwd = std::env::var("QFLOW_CWD")
-            .unwrap_or_else(|_| std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default());
 
+        // The child inherits RUNEMAX_HOME / QFLOW_CWD from the launcher. Do not invent a
+        // QFLOW_CWD here: that would override the MAXX home folder the user selected.
         let mut child = Command::new("bun")
             .arg("run")
             .arg(&agent)
-            .env("QFLOW_CWD", &cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -141,6 +141,7 @@ impl Bridge {
         self.send(Wire::res(id, ok, result, None));
     }
 
+    #[allow(dead_code)]
     pub fn shutdown(&self) {
         self.request("shutdown", json!({}));
         if let Ok(mut child) = self.child.lock() {

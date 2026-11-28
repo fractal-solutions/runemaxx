@@ -8,6 +8,14 @@ import { ToolSpec, ToolRegistry } from '@fractal-solutions/qflow/tool-spec';
 import type { AgentConfig } from './config';
 import { errorMessage } from './protocol';
 
+/** Ask every time, auto-approve routine actions, or lock every action behind a prompt. */
+export type ApprovalMode = 'ask' | 'auto' | 'locked';
+
+export interface ApprovalPolicy {
+  mode: ApprovalMode;
+  allowed: Set<string>;
+}
+
 export interface ApprovalRequest {
   id: string;
   sessionId: string;
@@ -15,6 +23,7 @@ export interface ApprovalRequest {
   args: Record<string, unknown>;
   reason: string;
   preview: string;
+  dangerous: boolean;
 }
 
 export interface ApprovalResponse {
@@ -24,6 +33,7 @@ export interface ApprovalResponse {
 
 export interface ToolDeps {
   config: () => AgentConfig;
+  policy: (sessionId: string) => ApprovalPolicy;
   requestApproval: (request: ApprovalRequest) => Promise<ApprovalResponse>;
   notify: (method: string, params: Record<string, unknown>) => void;
 }
@@ -53,6 +63,32 @@ export function resolvePath(cwd: string, input: string): string {
 export function relativePath(cwd: string, absolute: string): string {
   const rel = path.relative(path.resolve(cwd), absolute).replace(/\\/g, '/');
   return rel || '.';
+}
+
+const DANGEROUS_SHELL = [
+  /\brm\s+-[a-z]*[rf][a-z]*/i,
+  /\b(?:rmdir|rd)\s+\/[sq]\b/i,
+  /\bdel\s+\/[fq]\b/i,
+  /\bRemove-Item\b.*-(?:Recurse|Force)\b/i,
+  /\bgit\s+clean\s+-[a-z]*[fdx]/i,
+  /\bgit\s+(?:reset\s+--hard|push\s+.*--force|checkout\s+--\s*\.|restore\s+\.)/i,
+  /\b(?:mkfs|format|diskpart|shutdown|taskkill\s+\/f)\b/i,
+  /\bsudo\b/i,
+  /:\(\)\s*\{|\{\s*:\s*\|/,
+  /(?:curl|wget|iwr|iex).*(?:\|\s*(?:sh|bash|pwsh|iex))/i,
+];
+
+/** Even Auto / Always cannot bypass these. A human must see them every time. */
+export function isDangerousCommand(command: string): boolean {
+  return DANGEROUS_SHELL.some(pattern => pattern.test(command));
+}
+
+function approvalKey(tool: string, args: Record<string, unknown>): string {
+  if (tool === 'repo_shell') {
+    return `${tool}:${String(args.command ?? '').trim().replace(/\s+/g, ' ').toLowerCase()}`;
+  }
+  const target = String(args.path ?? '').toLowerCase().replace(/\\/g, '/');
+  return `${tool}:${target}`;
 }
 
 async function readMaybe(file: string): Promise<string> {
@@ -108,20 +144,28 @@ async function walkFiles(root: string): Promise<string[]> {
   return found;
 }
 
-export function createToolRegistry(deps: ToolDeps, autoAllowed: Set<string>): ToolRegistry {
+export function createToolRegistry(deps: ToolDeps): ToolRegistry {
   const config = deps.config;
   const approve = async (tool: string, args: Record<string, unknown>, reason: string, preview: string) => {
-    if (config().autoApprove || autoAllowed.has(tool)) return;
+    const sessionId = String(args.sessionId ?? '');
+    const policy = deps.policy(sessionId);
+    const dangerous = tool === 'repo_shell' && isDangerousCommand(String(args.command ?? ''));
+    const key = approvalKey(tool, args);
+    const forced = dangerous || policy.mode === 'locked';
+
+    if (!forced && (policy.mode === 'auto' || policy.allowed.has(key))) return;
     const response = await deps.requestApproval({
       id: crypto.randomUUID(),
-      sessionId: String(args.sessionId ?? ''),
+      sessionId,
       tool,
       args,
       reason,
       preview,
+      dangerous,
     });
     if (!response.approved) throw new Error(`User denied ${tool}.`);
-    if (response.always) autoAllowed.add(tool);
+    // "Always" is per session and per action. Destructive shell commands never join the allow set.
+    if (response.always && !dangerous && policy.mode !== 'locked') policy.allowed.add(key);
   };
 
   const tools: ToolSpec[] = [
@@ -274,8 +318,15 @@ export function createToolRegistry(deps: ToolDeps, autoAllowed: Set<string>): To
       sideEffect: 'write',
       timeoutMs: 25000,
       execute: async ({ command }) => {
-        await approve('repo_shell', { command }, 'Run shell command', String(command));
-        return { command, output: await runCommand(String(command), config().cwd) };
+        const value = String(command);
+        const dangerous = isDangerousCommand(value);
+        await approve(
+          'repo_shell',
+          { command: value },
+          dangerous ? 'Dangerous shell command' : 'Run shell command',
+          value,
+        );
+        return { command: value, output: await runCommand(value, config().cwd) };
       },
     }),
 

@@ -20,7 +20,8 @@ if (existsSync(cargoBin) && !currentPath.split(separator).includes(cargoBin)) {
 }
 
 if (Bun.argv.includes('--dry-run')) {
-  console.log(`[start] Ready · root=${root} · mock=${Bun.env.QFLOW_MOCK ?? 'from .env'}`);
+  const maxxHome = Bun.env.RUNEMAX_HOME?.trim() || '~/runemaxx (default)';
+  console.log(`[start] Ready · root=${root} · projects=${maxxHome} · mock=${Bun.env.QFLOW_MOCK ?? 'from .env'}`);
   process.exit(0);
 }
 

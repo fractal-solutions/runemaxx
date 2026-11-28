@@ -2,15 +2,27 @@
  * runemaxx coding-agent stdio server, built on qflow. Speaks the NDJSON protocol in protocol.ts.
  * Launch from the Rune app with: bun run agent/main.ts
  */
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
 import { AsyncFlow } from '@fractal-solutions/qflow';
-import { PROVIDERS, providerById, configFromEnv, publicConfig, type AgentConfig } from './config';
+import {
+  PROVIDERS,
+  configFromEnv,
+  createProject,
+  insideDirectory,
+  listProjects,
+  providerById,
+  publicConfig,
+  saveSettings,
+  setMaxxHome,
+  type AgentConfig,
+} from './config';
 import { Channel, errorMessage } from './protocol';
-import { createToolRegistry, type ApprovalResponse } from './tools';
+import { createToolRegistry, type ApprovalMode, type ApprovalResponse } from './tools';
 import { CodingAgentNode, createLLM } from './agent';
 
 const channel = new Channel(line => process.stdout.write(`${line}\n`));
 let config: AgentConfig = configFromEnv();
-const autoAllowed = new Set<string>();
 
 type DisplayMessage = {
   id: string;
@@ -32,27 +44,35 @@ interface Session {
   display: DisplayMessage[];
   running: boolean;
   controller?: AbortController;
+  approvalMode: ApprovalMode;
+  /** Per-session "always allow" keys; never used for destructive shell commands. */
+  allowed: Set<string>;
 }
 
 const sessions = new Map<string, Session>();
-const registry = createToolRegistry(
-  {
-    config: () => config,
-    notify: (method, params) => channel.event(method, params),
-    requestApproval: async request => {
-      const response = await channel.request<ApprovalResponse>('approval.request', request as any);
-      return response ?? { approved: false, always: false };
-    },
+const registry = createToolRegistry({
+  config: () => config,
+  notify: (method, params) => channel.event(method, params),
+  policy: sessionId => {
+    const session = sessions.get(sessionId);
+    return {
+      mode: session?.approvalMode ?? (config.autoApprove ? 'auto' : 'ask'),
+      allowed: session?.allowed ?? new Set<string>(),
+    };
   },
-  autoAllowed,
-);
+  requestApproval: async request => {
+    const response = await channel.request<ApprovalResponse>('approval.request', request as any);
+    return response ?? { approved: false, always: false };
+  },
+});
 
 function systemPrompt(): string {
   return [
     'You are runemaxx, a coding agent embedded in a native Rune desktop app. Your agentic framework is qflow.',
-    `Workspace root: ${config.cwd}. All paths must be relative to it.`,
+    `MAXX home: ${config.maxxHome}. Active project: ${config.cwd}. All paths must be relative to the active project.`,
     'Use tools to inspect the codebase before answering. Prefer read_file, list_dir and search over guessing.',
-    'For code changes use edit_file (exact replacement) or write_file; the user approves each side effect.',
+    'For code changes use edit_file (exact replacement) or write_file; the user controls approval per session.',
+    'Shell is powerful: destructive commands such as rm -rf, git clean -fdx or force push always ask, even in Auto mode.',
     'Use shell for builds/tests/git commands. Be concise and report what changed and how you verified it.',
     'When the task is complete, answer with a short summary; do not call a tool in your final message.',
   ].join('\n');
@@ -67,6 +87,8 @@ function newSession(): Session {
     llmMessages: [{ role: 'system', content: systemPrompt() }],
     display: [],
     running: false,
+    approvalMode: config.autoApprove ? 'auto' : 'ask',
+    allowed: new Set<string>(),
   };
   sessions.set(id, session);
   return session;
@@ -84,6 +106,7 @@ function sessionMeta(session: Session) {
     title: session.title,
     updatedAt: session.updatedAt,
     running: session.running,
+    approvalMode: session.approvalMode,
     preview: session.display.at(-1)?.text.slice(0, 80) ?? '',
   };
 }
@@ -122,8 +145,22 @@ function record(session: Session, method: string, params: any): void {
   if (session.display.length > 400) session.display.splice(0, session.display.length - 400);
 }
 
+async function workspacePayload() {
+  return {
+    maxxHome: config.maxxHome,
+    cwd: config.cwd,
+    projects: await listProjects(config.maxxHome),
+  };
+}
+
+async function commitConfig() {
+  saveSettings(config);
+  channel.event('config.changed', publicConfig(config));
+  channel.event('workspace.changed', await workspacePayload());
+}
+
 channel
-  .on('initialize', () => ({
+  .on('initialize', async () => ({
     version: '1.0.0',
     qflow: '2.0.0',
     providers: PROVIDERS.map(p => ({
@@ -133,7 +170,9 @@ channel
       models: p.models,
       needsKey: p.needsKey,
     })),
+    approvalModes: ['ask', 'auto', 'locked'],
     config: publicConfig(config),
+    ...(await workspacePayload()),
     tools: registry.definitions().map(tool => ({
       name: tool.name,
       description: tool.description,
@@ -141,21 +180,51 @@ channel
       parameters: tool.parameters,
     })),
   }))
-  .on('config.set', params => {
+  .on('config.set', async params => {
     const next = { ...config };
-    if (typeof params.provider === 'string') next.provider = params.provider;
-    if (typeof params.model === 'string') next.model = params.model;
+    const providerChanged = typeof params.provider === 'string' && params.provider !== config.provider;
+
+    if (typeof params.maxxHome === 'string') {
+      next.maxxHome = setMaxxHome(params.maxxHome);
+      next.cwd = next.maxxHome;
+    }
+    if (typeof params.provider === 'string' && PROVIDERS.some(p => p.id === params.provider)) {
+      next.provider = params.provider;
+    }
+    if (typeof params.model === 'string' && params.model.trim()) next.model = params.model.trim();
     if (typeof params.apiKey === 'string') next.apiKey = params.apiKey;
     if (typeof params.baseUrl === 'string') next.baseUrl = params.baseUrl;
-    if (typeof params.cwd === 'string') next.cwd = params.cwd;
+    if (typeof params.cwd === 'string') {
+      const target = path.resolve(params.cwd);
+      if (!insideDirectory(next.maxxHome, target)) throw new Error('Project must live inside the MAXX folder.');
+      await fs.stat(target);
+      next.cwd = target;
+    }
     if (typeof params.autoApprove === 'boolean') next.autoApprove = params.autoApprove;
-    if (typeof params.maxSteps === 'number') next.maxSteps = params.maxSteps;
-    if (!next.model || next.model === config.model && params.provider && params.provider !== config.provider) {
+    if (typeof params.maxSteps === 'number') next.maxSteps = Math.min(200, Math.max(1, Math.floor(params.maxSteps)));
+    if (providerChanged && !(typeof params.model === 'string' && params.model.trim())) {
       next.model = providerById(next.provider).defaultModel;
     }
+
     config = next;
-    channel.event('config.changed', publicConfig(config));
-    return publicConfig(config);
+    await commitConfig();
+    return { ...publicConfig(config), ...(await workspacePayload()) };
+  })
+  .on('workspace.list', async () => workspacePayload())
+  .on('workspace.create', async params => {
+    const project = await createProject(config.maxxHome, String(params.name ?? ''));
+    config.cwd = project.path;
+    await commitConfig();
+    return { ...project, ...(await workspacePayload()) };
+  })
+  .on('workspace.select', async params => {
+    const target = path.resolve(String(params.path ?? ''));
+    if (!insideDirectory(config.maxxHome, target)) throw new Error('Project must live inside the MAXX folder.');
+    const info = await fs.stat(target);
+    if (!info.isDirectory()) throw new Error('That project is not a folder.');
+    config.cwd = target;
+    await commitConfig();
+    return { ...publicConfig(config), ...(await workspacePayload()) };
   })
   .on('session.new', () => {
     const session = newSession();
@@ -166,6 +235,16 @@ channel
   .on('session.get', params => {
     const session = getSession(String(params.id ?? ''));
     return { ...sessionMeta(session), messages: session.display };
+  })
+  .on('session.setApproval', params => {
+    const session = getSession(String(params.sessionId ?? ''));
+    const mode = String(params.mode ?? '');
+    if (!['ask', 'auto', 'locked'].includes(mode)) throw new Error(`Unknown approval mode: ${mode}`);
+    session.approvalMode = mode as ApprovalMode;
+    session.allowed.clear();
+    session.updatedAt = Date.now();
+    channel.event('session.updated', sessionMeta(session));
+    return sessionMeta(session);
   })
   .on('session.delete', params => {
     const id = String(params.id ?? '');
@@ -227,7 +306,7 @@ channel
   });
 
 // Keep stderr for diagnostics; stdout is reserved for the protocol.
-process.stderr.write(`[runemaxx] ready (provider=${config.provider}, cwd=${config.cwd})\n`);
+process.stderr.write(`[runemaxx] ready (provider=${config.provider}, maxxHome=${config.maxxHome}, cwd=${config.cwd})\n`);
 
 const reader = Bun.stdin.stream().getReader();
 const decoder = new TextDecoder();

@@ -1,163 +1,144 @@
-use std::f32::consts::PI;
-
-use rune::{col, el, row, text, Color, Cx, El, Shadow, TextStyle, Transition};
-use rune::{oklcha, ScrollSpec, SystemMaterial};
+use rune::{
+    col, color::hex, el, row, text, Color, Cx, El, ScrollSpec, TextStyle,
+};
 use rune_kit::diff::DiffView;
-use rune_kit::markdown::Markdown;
+use rune_kit::markdown::{Markdown, MarkdownStyle};
 use rune_kit::shell::{SplitView, Toolbar};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextArea};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, PaletteSeed, TextArea};
 use serde_json::Value;
 
 use crate::state::{
-    answer_approval, clear_diagnostics, close_diff, delete_session, diagnostics_text, new_session,
-    save_api_key, select_session, send_prompt, set_model, set_provider, stop, tool_label,
-    toggle_auto_approve, ChatMessage, Role, SessionMeta, State,
+    answer_approval, clear_diagnostics, close_diff, create_project, cycle_approval_mode,
+    delete_session, diagnostics_text, new_session, save_api_key, save_maxx_home, select_project,
+    select_session, send_prompt, set_approval_mode, set_model, set_provider, stop, tool_label,
+    toggle_auto_approve, toggle_theme, ApprovalMode, ChatMessage, Role, SessionMeta, State,
 };
 
-fn micro(_k: &Kit) -> TextStyle {
-    TextStyle::new(10.0, 620.0).tracking(1.25)
+fn label(_k: &Kit) -> TextStyle {
+    TextStyle::new(10.0, 700.0).tracking(1.2)
 }
 
-fn display(_k: &Kit) -> TextStyle {
-    TextStyle::new(21.0, 620.0).tracking(-0.35)
+fn title(_k: &Kit) -> TextStyle {
+    TextStyle::new(18.0, 650.0).tracking(-0.2)
 }
 
-fn neon(k: &Kit, hue: f32) -> Color {
-    oklcha(0.72, 0.16, hue, k.alpha(k.c.text_accent, 1.0).a)
-}
-
-fn glow(_k: &Kit, x: f32, y: f32, size: f32, hue: f32, alpha: f32) -> El {
-    let color = oklcha(0.72, 0.17, hue, alpha);
-    el()
-        .key(format!("glow-{hue}-{x}"))
-        .absolute(x, y)
-        .size(size, size)
-        .radius(size * 0.5)
-        .radial_gradient(
-            [0.5, 0.5],
-            size * 0.5,
-            &[
-                (0.0, color),
-                (0.38, color.alpha(0.42)),
-                (1.0, Color::TRANSPARENT),
-            ],
+/// Two flat, opaque themes. The derived palette supplies surfaces and controls; the text
+/// ramp is overridden so even small labels clear 4.5:1 against every surface we paint.
+fn kit(dark: bool) -> Kit {
+    let (bg, fg, accent, muted, faint) = if dark {
+        (
+            hex("#0B0D10").expect("dark bg"),
+            hex("#FFFFFF").expect("dark fg"),
+            hex("#8EC5FF").expect("dark accent"),
+            hex("#D6DAE0").expect("dark muted"),
+            hex("#B8BEC7").expect("dark faint"),
         )
-        .layer_opacity(0.85)
+    } else {
+        (
+            hex("#FFFFFF").expect("light bg"),
+            hex("#101317").expect("light fg"),
+            hex("#005FCC").expect("light accent"),
+            hex("#3C4148").expect("light muted"),
+            hex("#4B5159").expect("light faint"),
+        )
+    };
+    let mut k = Kit::from_palette(PaletteSeed { bg, fg, accent });
+    k.c.text_muted = muted;
+    k.c.text_faint = faint;
+    k
 }
 
-fn ambient(k: &Kit) -> El {
-    let c = &k.c;
-    el()
-        .key("ambient")
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(c.bg_base)
-        .linear_gradient(
-            PI,
-            &[
-                (0.0, oklcha(0.115, 0.026, 265.0, 1.0)),
-                (0.5, oklcha(0.095, 0.042, 300.0, 1.0)),
-                (1.0, oklcha(0.075, 0.024, 225.0, 1.0)),
-            ],
-        )
-        .child(glow(k, -170.0, -130.0, 520.0, 305.0, 0.34))
-        .child(glow(k, 740.0, 90.0, 460.0, 245.0, 0.24))
-        .child(glow(k, 180.0, 520.0, 640.0, 285.0, 0.16))
+fn ink(k: &Kit) -> Color { k.c.text_base }
+fn soft(k: &Kit) -> Color { k.c.text_muted }
+fn dim(k: &Kit) -> Color { k.c.text_faint }
+fn accent(k: &Kit) -> Color { k.c.text_accent }
+fn danger(k: &Kit) -> Color { k.c.danger.fg }
+fn success(k: &Kit) -> Color { k.c.success.fg }
+
+fn markdown_style(k: &Kit) -> MarkdownStyle {
+    MarkdownStyle::from_kit(k)
+        .inline_code_text(accent(k))
+        .body_font(TextStyle { size: 15.0, line_height: 23.0, ..k.ty.body })
+        .code_block_font(TextStyle { size: 13.0, line_height: 20.0, ..k.ty.mono })
 }
+
+fn el_none() -> El { col().h(0.0) }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let k = rune_theme_opencode::kit(cx.system_dark());
+    let k = kit(s.dark);
 
     let main = col()
         .key("main")
         .w_full()
         .h_full()
         .min_h(0.0)
-        .child(ambient(k))
-        .child(header(s, k))
-        .child(if s.show_settings { settings(s, k) } else { el_none() })
-        .child(transcript(s, k).grow(1.0))
-        .child(approvals(s, k))
-        .child(diagnostics(s, k))
-        .child(composer(s, k));
+        .child(
+            el().key("background")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .fill(k.c.page),
+        )
+        .child(header(s, &k))
+        .child(permission_bar(s, &k))
+        .child(if s.show_settings { settings(s, &k) } else { el_none() })
+        .child(transcript(s, &k).grow(1.0))
+        .child(approvals(s, &k))
+        .child(diagnostics(s, &k))
+        .child(composer(s, &k));
 
     let toolbar = Toolbar::new()
-        .leading(brand(k))
+        .leading(brand(&k))
         .trailing(
-            row().gap(12.0).items_center()
-                .child(status_pill(s, k))
+            row().gap(8.0).items_center()
+                .child(status_pill(s, &k))
                 .child(
-                    Button::new("Settings")
+                    Button::new(if s.dark { "Dark" } else { "Light" })
                         .control_size(ControlSize::Small)
-                        .variant(if s.show_settings { ButtonVariant::Contrast } else { ButtonVariant::Ghost })
+                        .variant(ButtonVariant::Outline)
+                        .on_press(toggle_theme)
+                        .build(&k)
+                        .key("theme-toggle")
+                        .w(64.0),
+                )
+                .child(
+                    Button::new("Controls")
+                        .control_size(ControlSize::Small)
+                        .variant(if s.show_settings { ButtonVariant::Contrast } else { ButtonVariant::Outline })
                         .on_press(|s: &mut State| s.show_settings = !s.show_settings)
-                        .build(k)
-                        .key("settings-toggle"),
+                        .build(&k)
+                        .key("controls-toggle")
+                        .w(78.0),
                 ),
-        )
-        .material(SystemMaterial::Glass);
+        );
 
     let mut split = SplitView::new(main)
-        .sidebar(&s.sidebar, |s: &mut State| &mut s.sidebar, sidebar(s, k))
+        .sidebar(&s.sidebar, |s: &mut State| &mut s.sidebar, sidebar(s, &k))
         .toolbar(toolbar)
         .titlebar_inset(cx.titlebar_inset())
         .frame_inset(8.0)
         .toolbar_in_panel();
 
     if s.diff.is_some() {
-        split = split.inspector(&s.inspector, |s: &mut State| &mut s.inspector, diff_pane(s, k));
+        split = split.inspector(&s.inspector, |s: &mut State| &mut s.inspector, diff_pane(s, &k));
     }
-    split.build(k)
-}
-
-fn el_none() -> El {
-    col().h(0.0)
+    split.build(&k)
 }
 
 fn brand(k: &Kit) -> El {
-    let c = &k.c;
     row()
         .key("brand")
         .gap(10.0)
         .items_center()
         .child(
-            el().key("brand-mark").size(32.0, 32.0).radius(11.0).continuous_corners()
-                .linear_gradient(
-                    PI,
-                    &[
-                        (0.0, oklcha(0.72, 0.16, 305.0, 1.0)),
-                        (1.0, oklcha(0.52, 0.15, 250.0, 1.0)),
-                    ],
-                )
-                .box_shadow(Shadow { y: 5.0, blur: 18.0, color: oklcha(0.65, 0.18, 295.0, 0.35), ..Shadow::default() })
+            el().key("brand-mark").size(30.0, 30.0).radius(8.0).continuous_corners()
+                .fill(k.c.bg_contrast)
                 .center()
-                .child(text("R").font(k.ty.ui_medium).color(c.text_inverse)),
+                .child(text("R").font(k.ty.ui_medium).color(k.c.text_contrast)),
         )
         .child(
             col().gap(1.0)
-                .child(text("RUNEMAXX").font(micro(k)).color(c.text_base))
-                .child(text("AGENTIC STUDIO").font(k.ty.small).color(c.text_faint)),
+                .child(text("RUNEMAXX").font(label(k)).color(ink(k)))
+                .child(text("AGENTIC STUDIO").font(k.ty.small).color(dim(k))),
         )
-}
-
-fn status_pill(s: &State, k: &Kit) -> El {
-    let c = &k.c;
-    let busy = s.busy;
-    let dot = if busy { neon(k, 305.0) } else { oklcha(0.72, 0.12, 155.0, 0.9) };
-    row()
-        .key("status-pill")
-        .max_w(420.0)
-        .padding(6.0)
-        .px(12.0)
-        .gap(8.0)
-        .items_center()
-        .radius(999.0)
-        .fill(k.alpha(c.layer_02, 0.72))
-        .border(1.0, k.alpha(c.border_base, 0.7))
-        .child(
-            el().size(7.0, 7.0).radius(4.0).fill(dot)
-                .box_shadow(Shadow { blur: 10.0, color: dot, ..Shadow::default() }),
-        )
-        .child(text(status_text(s)).font(k.ty.small).color(if busy { c.text_base } else { c.text_muted }).truncate_middle())
 }
 
 fn status_text(s: &State) -> String {
@@ -168,18 +149,95 @@ fn status_text(s: &State) -> String {
     }
 }
 
+fn status_pill(s: &State, k: &Kit) -> El {
+    let busy = s.busy;
+    let dot = if busy { accent(k) } else { success(k) };
+    row()
+        .key("status-pill")
+        .max_w(380.0)
+        .padding(5.0)
+        .px(10.0)
+        .gap(8.0)
+        .items_center()
+        .fill(k.c.layer_01)
+        .border(1.0, k.c.border_base)
+        .radius(8.0)
+        .child(el().size(7.0, 7.0).radius(4.0).fill(dot))
+        .child(
+            text(status_text(s)).font(k.ty.small).color(ink(k)).truncate_middle(),
+        )
+}
+
+fn header(s: &State, k: &Kit) -> El {
+    row()
+        .key("header")
+        .w_full()
+        .h(44.0)
+        .px(20.0)
+        .gap(10.0)
+        .items_center()
+        .fill(k.c.layer_01)
+        .border(1.0, k.c.border_base)
+        .child(text("PROJECT").font(label(k)).color(dim(k)))
+        .child(text(s.cwd.clone()).font(k.ty.mono).color(ink(k)).truncate_middle().shrink())
+        .child(row().grow(1.0))
+        .child(
+            row().key("home-chip").padding(4.0).px(9.0).radius(7.0)
+                .fill(k.c.layer_02)
+                .border(1.0, k.c.border_base)
+                .child(text(format!("MAXX · {}", s.projects.len())).font(k.ty.small).color(soft(k))),
+        )
+}
+
+/// Always visible: the user should never have to open a panel to see or change permissions.
+fn permission_bar(s: &State, k: &Kit) -> El {
+    let mode = s.selected_mode();
+    let waiting = s.approvals.len();
+    let modes = row().key("approval-modes").gap(6.0).items_center().children([
+        ApprovalMode::Ask,
+        ApprovalMode::Auto,
+        ApprovalMode::Locked,
+    ].into_iter().map(|m| {
+        Button::new(m.label())
+            .control_size(ControlSize::Small)
+            .variant(if mode == m { ButtonVariant::Contrast } else { ButtonVariant::Outline })
+            .on_press(move |s: &mut State| set_approval_mode(s, m))
+            .build(k)
+            .key(format!("approval-mode-{}", m.label()))
+            .w(58.0)
+    }));
+
+    row()
+        .key("permissions")
+        .w_full()
+        .h(42.0)
+        .px(20.0)
+        .gap(10.0)
+        .items_center()
+        .fill(k.c.layer_01)
+        .border(1.0, k.c.border_base)
+        .child(text("PERMISSIONS").font(label(k)).color(dim(k)))
+        .child(modes)
+        .child(text(mode.detail()).font(k.ty.small).color(soft(k)).truncate_middle().shrink())
+        .child(row().grow(1.0))
+        .child(
+            text(if waiting > 0 { format!("{waiting} waiting") } else { "No pending requests".into() })
+                .font(k.ty.small_medium)
+                .color(if waiting > 0 { danger(k) } else { soft(k) }),
+        )
+}
+
 fn sidebar(s: &State, k: &Kit) -> El {
-    let c = &k.c;
-    let mut list = col()
+    let mut sessions = col()
         .key("session-list")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .gap(7.0)
+        .gap(6.0)
         .scroll(ScrollSpec::stick_bottom());
 
     for session in &s.sessions {
-        list = list.child(session_row(session, s.selected == session.id, k));
+        sessions = sessions.child(session_row(session, s.selected == session.id, k));
     }
 
     col()
@@ -188,18 +246,17 @@ fn sidebar(s: &State, k: &Kit) -> El {
         .h_full()
         .min_h(0.0)
         .padding(14.0)
-        .gap(14.0)
-        .fill(k.alpha(c.layer_01, 0.88))
-        .backdrop_blur(20.0)
-        .border_gradient(1.0, k.alpha(c.white, 0.12), k.alpha(c.border_base, 0.45))
+        .gap(12.0)
+        .fill(k.c.layer_01)
+        .border(1.0, k.c.border_base)
         .child(brand(k))
         .child(
             row().key("sessions-caption").w_full().items_center()
-                .child(text("SESSIONS").font(micro(k)).color(c.text_faint))
+                .child(text("SESSIONS").font(label(k)).color(dim(k)))
                 .child(row().grow(1.0))
-                .child(text(format!("{:02}", s.sessions.len())).font(k.ty.small).color(c.text_muted)),
+                .child(text(format!("{:02}", s.sessions.len())).font(k.ty.small).color(soft(k))),
         )
-        .child(list)
+        .child(sessions)
         .child(
             Button::new("+  New session")
                 .variant(ButtonVariant::Outline)
@@ -209,91 +266,127 @@ fn sidebar(s: &State, k: &Kit) -> El {
                 .key("new-session")
                 .w_full(),
         )
+        .child(project_panel(s, k))
 }
 
 fn session_row(session: &SessionMeta, selected: bool, k: &Kit) -> El {
-    let c = &k.c;
     let id = session.id.clone();
     let close_id = session.id.clone();
-    let accent = if session.running {
-        neon(k, 305.0)
+    let mode = session.approval_mode;
+    let dot = if session.running {
+        accent(k)
     } else if selected {
-        k.alpha(c.text_accent, 0.9)
+        k.c.border_strong
     } else {
-        k.alpha(c.text_faint, 0.7)
+        k.c.border_base
     };
     row()
         .key(format!("session-{}", session.id))
         .w_full()
-        .min_h(56.0)
+        .min_h(52.0)
+        .min_w(0.0)
         .padding(10.0)
-        .gap(10.0)
+        .gap(9.0)
         .items_center()
-        .fill(if selected { k.alpha(c.text_accent, 0.14) } else { k.alpha(c.layer_02, 0.5) })
-        .border(1.0, if selected { k.alpha(c.text_accent, 0.42) } else { k.alpha(c.border_base, 0.55) })
-        .radius(14.0)
-        .continuous_corners()
-        .shadow(6.0, 14.0, oklcha(0.0, 0.0, 0.0, 0.22))
+        .fill(if selected { k.c.layer_03 } else { k.c.layer_02 })
+        .border(1.0, if selected { accent(k) } else { k.c.border_base })
+        .radius(8.0)
         .on_press(move |s: &mut State| select_session(s, id.clone()))
+        .child(el().size(8.0, 8.0).radius(4.0).fill(dot))
         .child(
-            el().size(8.0, 8.0).radius(4.0).fill(accent)
-                .box_shadow(Shadow { blur: 9.0, color: accent, ..Shadow::default() }),
-        )
-        .child(
-            col().grow(1.0).gap(3.0)
-                .child(text(session.title.clone()).font(k.ty.small_medium).color(c.text_base).truncate_middle())
+            col().grow(1.0).min_w(0.0).shrink().gap(3.0)
+                .child(text(session.title.clone()).font(k.ty.small_medium).color(ink(k)).truncate_middle())
                 .child(
                     text(if session.running { "running now".into() } else { session.preview.clone() })
-                        .font(k.ty.small).color(c.text_faint).truncate_middle(),
+                        .font(k.ty.small).color(soft(k)).truncate_middle(),
                 ),
         )
+        .child(text(mode.label()).font(label(k)).color(if mode == ApprovalMode::Locked { danger(k) } else { soft(k) }))
         .child(
             Button::new("×")
                 .control_size(ControlSize::Small)
                 .variant(ButtonVariant::Ghost)
                 .on_press(move |s: &mut State| delete_session(s, close_id.clone()))
                 .build(k)
-                .key(format!("session-close-{}", session.id)),
+                .key(format!("session-close-{}", session.id))
+                .w(24.0),
         )
 }
 
-fn header(s: &State, k: &Kit) -> El {
-    let c = &k.c;
-    row()
-        .key("header")
+fn project_panel(s: &State, k: &Kit) -> El {
+    let mut list = col().key("project-list").w_full().gap(4.0);
+    for project in s.projects.iter().take(6) {
+        let path = project.path.clone();
+        let active = path == s.cwd;
+        list = list.child(
+            Button::new(project.name.clone())
+                .control_size(ControlSize::Small)
+                .variant(if active { ButtonVariant::Contrast } else { ButtonVariant::Ghost })
+                .on_press(move |s: &mut State| select_project(s, path.clone()))
+                .build(k)
+                .key(format!("project-{}", project.name))
+                .w_full(),
+        );
+    }
+    if s.projects.is_empty() {
+        list = list.child(text("No projects yet").font(k.ty.small).color(soft(k)));
+    }
+    col()
+        .key("project-panel")
         .w_full()
-        .h(44.0)
-        .px(22.0)
-        .gap(10.0)
-        .items_center()
-        .child(text("WORKSPACE").font(micro(k)).color(c.text_faint))
-        .child(text(s.cwd.clone()).font(k.ty.mono).color(c.text_muted).truncate_middle())
-        .child(row().grow(1.0))
+        .gap(8.0)
+        .padding(10.0)
+        .radius(8.0)
+        .fill(k.c.layer_02)
+        .border(1.0, k.c.border_base)
+        .child(text("PROJECTS").font(label(k)).color(dim(k)))
+        .child(list)
         .child(
-            row().key("agent-chip").padding(5.0).px(10.0).radius(999.0)
-                .fill(k.alpha(c.layer_02, 0.55)).border(1.0, k.alpha(c.border_base, 0.5))
-                .child(text("runemaxx · local").font(k.ty.small).color(c.text_muted)),
+            row().w_full().gap(6.0)
+                .child(
+                    TextArea::new(&s.new_project_edit)
+                        .label("New project")
+                        .placeholder("folder name")
+                        .plain()
+                        .width(None)
+                        .rows(1)
+                        .on_edit(|s: &mut State| &mut s.new_project_edit)
+                        .build(k)
+                        .key("new-project")
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .shrink(),
+                )
+                .child(
+                    Button::new("+")
+                        .control_size(ControlSize::Small)
+                        .variant(ButtonVariant::Contrast)
+                        .on_press(create_project)
+                        .build(k)
+                        .key("create-project")
+                        .w(30.0),
+                ),
         )
 }
 
 fn settings(s: &State, k: &Kit) -> El {
-    let c = &k.c;
-    let mut providers = row().key("providers").w_full().gap(6.0).children(s.providers.iter().map(|p| {
-        let provider = p.id.clone();
-        Button::new(p.label.clone())
-            .control_size(ControlSize::Small)
-            .variant(if s.provider == p.id { ButtonVariant::Contrast } else { ButtonVariant::Ghost })
-            .on_press(move |s: &mut State| set_provider(s, provider.clone()))
-            .build(k)
-            .key(format!("provider-{}", p.id))
-    }));
+    let mut providers = row().key("providers").gap(6.0).items_center().flex_wrap()
+        .children(s.providers.iter().map(|p| {
+            let provider = p.id.clone();
+            Button::new(p.label.clone())
+                .control_size(ControlSize::Small)
+                .variant(if s.provider == p.id { ButtonVariant::Contrast } else { ButtonVariant::Outline })
+                .on_press(move |s: &mut State| set_provider(s, provider.clone()))
+                .build(k)
+                .key(format!("provider-{}-panel", p.id))
+        }));
 
     if let Some(current) = s.providers.iter().find(|p| p.id == s.provider) {
         let models = current.models.clone();
         let offset = models.iter().position(|m| m == &s.model).unwrap_or(0);
         let next = models.get((offset + 1) % models.len().max(1)).cloned().unwrap_or_default();
         providers = providers.child(
-            Button::new(format!("Model: {}", if s.model.is_empty() { "—" } else { &s.model }))
+            Button::new(format!("Model · {}", if s.model.is_empty() { "—" } else { &s.model }))
                 .control_size(ControlSize::Small)
                 .variant(ButtonVariant::Outline)
                 .on_press(move |s: &mut State| set_model(s, next.clone()))
@@ -302,79 +395,124 @@ fn settings(s: &State, k: &Kit) -> El {
         );
     }
 
+    let key_ready = s.has_key || s.providers.iter()
+        .find(|p| p.id == s.provider)
+        .map_or(false, |p| !p.needs_key);
+
     col()
-        .key("settings")
+        .key("controls")
         .w_full()
-        .padding(14.0)
-        .gap(10.0)
-        .radius(18.0)
-        .continuous_corners()
-        .fill(k.alpha(c.layer_02, 0.72))
-        .backdrop_blur(18.0)
-        .border_gradient(1.0, k.alpha(c.white, 0.14), k.alpha(c.border_base, 0.5))
-        .transition(Transition::offset(0.0, -8.0).combined(Transition::opacity()))
-        .child(providers)
+        .min_w(0.0)
+        .padding(12.0)
+        .gap(9.0)
+        .radius(10.0)
+        .fill(k.c.layer_02)
+        .border(1.0, k.c.border_base)
         .child(
-            row().w_full().gap(8.0).items_center()
+            row().w_full().min_w(0.0).items_center().gap(8.0)
+                .child(text("MODEL").font(label(k)).color(dim(k)))
+                .child(providers.grow(1.0).min_w(0.0).shrink())
+                .child(
+                    row().padding(4.0).px(8.0).radius(6.0)
+                        .fill(if key_ready { k.c.success.bg } else { k.c.danger.bg })
+                        .border(1.0, if key_ready { success(k) } else { danger(k) })
+                        .child(
+                            text(if key_ready { "KEY READY" } else { "KEY NEEDED" })
+                                .font(label(k))
+                                .color(if key_ready { success(k) } else { danger(k) }),
+                        ),
+                ),
+        )
+        .child(
+            row().w_full().min_w(0.0).gap(8.0).items_center()
                 .child(
                     TextArea::new(&s.api_key_edit)
                         .label("API key")
-                        .placeholder(if s.has_key { "Key stored · paste to replace" } else { "Paste API key" })
+                        .placeholder(if s.has_key { "Stored · paste to replace" } else { "Paste API key" })
                         .secure()
                         .plain()
                         .width(None)
                         .rows(1)
                         .on_edit(|s: &mut State| &mut s.api_key_edit)
                         .build(k)
-                        .key("api-key"),
+                        .key("api-key")
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .shrink(),
                 )
                 .child(
-                    Button::new("Save key").control_size(ControlSize::Small).on_press(save_api_key).build(k).key("save-key"),
+                    Button::new("Save key").control_size(ControlSize::Small)
+                        .on_press(save_api_key).build(k).key("save-key").w(72.0),
                 ),
         )
         .child(
-            row().w_full().gap(8.0).items_center()
-                .child(text("Auto-approve tools").font(k.ty.small).color(c.text_muted))
+            row().w_full().min_w(0.0).gap(8.0).items_center()
+                .child(text("MAXX HOME").font(label(k)).color(dim(k)))
                 .child(
-                    Button::new(if s.auto_approve { "On" } else { "Off" })
+                    TextArea::new(&s.maxx_home_edit)
+                        .label("Projects folder")
+                        .placeholder(&s.maxx_home)
+                        .plain()
+                        .width(None)
+                        .rows(1)
+                        .on_edit(|s: &mut State| &mut s.maxx_home_edit)
+                        .build(k)
+                        .key("maxx-home")
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .shrink(),
+                )
+                .child(
+                    Button::new("Set folder").control_size(ControlSize::Small)
+                        .on_press(save_maxx_home).build(k).key("set-home").w(78.0),
+                ),
+        )
+        .child(
+            row().w_full().min_w(0.0).gap(10.0).items_center()
+                .child(text("DEFAULT").font(label(k)).color(dim(k)))
+                .child(cycle_approval_mode_button(s, k))
+                .child(
+                    text(format!("New sessions start in {} mode.", if s.auto_approve { "Auto" } else { "Ask" }))
+                        .font(k.ty.small).color(soft(k)).truncate_middle().shrink(),
+                )
+                .child(row().grow(1.0))
+                .child(
+                    Button::new(if s.auto_approve { "Default · Auto" } else { "Default · Ask" })
                         .control_size(ControlSize::Small)
-                        .variant(if s.auto_approve { ButtonVariant::Contrast } else { ButtonVariant::Neutral })
+                        .variant(ButtonVariant::Outline)
                         .on_press(toggle_auto_approve)
                         .build(k)
-                        .key("auto-approve"),
+                        .key("default-approval"),
                 ),
         )
 }
 
+fn cycle_approval_mode_button(s: &State, k: &Kit) -> El {
+    Button::new(format!("Cycle · {}", s.selected_mode().label()))
+        .control_size(ControlSize::Small)
+        .variant(ButtonVariant::Outline)
+        .on_press(cycle_approval_mode)
+        .build(k)
+        .key("approval-mode-cycle")
+        .w(92.0)
+}
+
 fn transcript(s: &State, k: &Kit) -> El {
-    let c = &k.c;
     let mut inner = col()
         .key("transcript-inner")
         .w_full()
-        .max_w(880.0)
-        .padding(24.0)
-        .gap(18.0);
+        .min_w(0.0)
+        .max_w(900.0)
+        .padding(20.0)
+        .gap(14.0);
 
     if s.messages.is_empty() {
         inner = inner.child(
-            col().key("empty").w_full().padding(42.0).gap(12.0).center()
-                .child(
-                    el().size(58.0, 58.0).radius(20.0).continuous_corners().center()
-                        .radial_gradient(
-                            [0.5, 0.35],
-                            [52.0, 44.0],
-                            &[(0.0, neon(k, 305.0)), (0.55, neon(k, 255.0)), (1.0, Color::TRANSPARENT)],
-                        )
-                        .child(text("R").font(display(k)).color(c.text_inverse)),
-                )
-                .child(text("The studio is ready.").font(display(k)).color(c.text_base))
-                .child(text("Tell runemaxx what to inspect, build, or verify.").font(k.ty.body).color(c.text_muted))
-                .child(
-                    row().gap(8.0)
-                        .child(mini_chip("NATIVE TOOLS", k))
-                        .child(mini_chip("APPROVAL GATES", k))
-                        .child(mini_chip("LIVE DIFFS", k)),
-                ),
+            col().key("empty").w_full().min_w(0.0).padding(36.0).gap(10.0)
+                .child(el().size(44.0, 44.0).radius(9.0).fill(k.c.bg_contrast).center()
+                    .child(text("R").font(title(k)).color(k.c.text_contrast)))
+                .child(text("The studio is ready.").font(title(k)).color(ink(k)))
+                .child(text("Tell runemaxx what to inspect, build, or verify.").font(k.ty.body).color(soft(k))),
         );
     }
     for (index, message) in s.messages.iter().enumerate() {
@@ -390,15 +528,7 @@ fn transcript(s: &State, k: &Kit) -> El {
         .child(row().key("transcript-column").w_full().justify_center().child(inner))
 }
 
-fn mini_chip(label: &str, k: &Kit) -> El {
-    let c = &k.c;
-    row().key(format!("chip-{label}")).padding(5.0).px(10.0).radius(999.0)
-        .fill(k.alpha(c.layer_02, 0.6)).border(1.0, k.alpha(c.border_base, 0.6))
-        .child(text(label).font(micro(k)).color(c.text_muted))
-}
-
 fn message_view(message: &ChatMessage, index: usize, k: &Kit) -> El {
-    let c = &k.c;
     let key = format!("msg-{index}");
     match message.role {
         Role::User => row()
@@ -406,69 +536,67 @@ fn message_view(message: &ChatMessage, index: usize, k: &Kit) -> El {
             .w_full()
             .justify_end()
             .child(
-                col().key("user-bubble").max_w(620.0).padding(14.0).gap(6.0)
-                    .corners([18.0, 18.0, 5.0, 18.0])
-                    .linear_gradient(
-                        PI,
-                        &[
-                            (0.0, k.alpha(c.text_accent, 0.24)),
-                            (1.0, k.alpha(c.bg_accent, 0.42)),
-                        ],
-                    )
-                    .border_gradient(1.0, k.alpha(c.white, 0.18), k.alpha(c.border_base, 0.35))
-                    .box_shadow(Shadow { y: 10.0, blur: 26.0, color: oklcha(0.0, 0.0, 0.0, 0.28), ..Shadow::default() })
-                    .child(text("YOU").font(micro(k)).color(c.text_muted))
-                    .child(text(message.text.clone()).font(k.ty.body).color(c.text_base).wrap()),
+                col().key("user-bubble").max_w(660.0).min_w(0.0).shrink().padding(12.0).gap(5.0)
+                    .radius(8.0)
+                    .fill(k.c.layer_02)
+                    .border(1.0, k.c.border_base)
+                    .child(text("YOU").font(label(k)).color(dim(k)))
+                    .child(text(message.text.clone()).font(k.ty.body).color(ink(k)).wrap().min_w(0.0).shrink()),
             ),
         Role::Assistant => row()
             .key(key)
             .w_full()
-            .gap(12.0)
+            .min_w(0.0)
+            .gap(11.0)
             .child(
-                el().size(28.0, 28.0).radius(10.0).continuous_corners().center()
-                    .linear_gradient(
-                        PI,
-                        &[(0.0, neon(k, 305.0)), (1.0, oklcha(0.5, 0.16, 250.0, 1.0))],
-                    )
-                    .box_shadow(Shadow { blur: 18.0, color: neon(k, 295.0).alpha(0.3), ..Shadow::default() })
-                    .child(text("R").font(k.ty.small_medium).color(c.text_inverse)),
+                el().size(26.0, 26.0).radius(7.0).fill(k.c.bg_contrast).center()
+                    .child(text("R").font(k.ty.small_medium).color(k.c.text_contrast)),
             )
             .child(
-                col().grow(1.0).gap(6.0)
-                    .child(text("RUNEMAXX").font(micro(k)).color(c.text_muted))
-                    .child(Markdown::new(message.text.clone()).streaming(message.streaming).build(k))
-                    .child(if message.streaming { text("▍").font(k.ty.body).color(c.text_accent) } else { el_none() }),
+                col().grow(1.0).min_w(0.0).shrink().gap(4.0)
+                    .child(text("RUNEMAXX").font(label(k)).color(dim(k)))
+                    .child(Markdown::new(message.text.clone()).streaming(message.streaming).style(markdown_style(k)).build(k))
+                    .child(if message.streaming { text("▍").font(k.ty.body).color(accent(k)) } else { el_none() }),
             ),
         Role::Tool => {
             let failed = message.error.is_some();
-            let status = if failed { "FAILED" } else { "OK" };
-            let status_color = if failed { oklcha(0.68, 0.17, 25.0, 1.0) } else { oklcha(0.74, 0.13, 155.0, 1.0) };
+            let tone = if failed { danger(k) } else { success(k) };
             let mut card = col()
                 .key(key)
                 .w_full()
-                .gap(8.0)
-                .padding(12.0)
-                .radius(16.0)
-                .continuous_corners()
-                .fill(k.alpha(c.layer_02, 0.48))
-                .border(1.0, k.alpha(c.border_base, 0.55))
-                .box_shadow(Shadow { y: 8.0, blur: 22.0, color: oklcha(0.0, 0.0, 0.0, 0.2), ..Shadow::default() })
+                .min_w(0.0)
+                .gap(6.0)
+                .padding(11.0)
+                .radius(8.0)
+                .fill(k.c.layer_02)
+                .border(1.0, k.c.border_base)
                 .child(
-                    row().w_full().gap(8.0).items_center()
-                        .child(el().size(6.0, 6.0).radius(3.0).fill(status_color))
-                        .child(text("TOOL").font(micro(k)).color(c.text_faint))
-                        .child(text(tool_label(&message.name)).font(k.ty.small_medium).color(c.text_base))
+                    row().w_full().min_w(0.0).gap(8.0).items_center()
+                        .child(el().size(6.0, 6.0).radius(3.0).fill(tone))
+                        .child(text("TOOL").font(label(k)).color(dim(k)))
+                        .child(text(tool_label(&message.name)).font(k.ty.small_medium).color(ink(k)).truncate_middle().shrink())
                         .child(row().grow(1.0))
-                        .child(text(status).font(micro(k)).color(status_color)),
+                        .child(text(if failed { "FAILED" } else { "OK" }).font(label(k)).color(tone)),
+                )
+                .child(
+                    text(tool_args_label(&message.name, &message.args))
+                        .font(k.ty.small_medium).color(ink(k))
+                        .wrap().max_lines(2).min_w(0.0).shrink().selectable(true),
                 );
-            if message.args != Value::Null {
-                card = card.child(text(compact_json(&message.args)).font(k.ty.mono).color(c.text_muted).wrap());
-            }
+
             if let Some(error) = &message.error {
-                card = card.child(text(error.clone()).font(k.ty.small).color(status_color).wrap().selectable(true));
-            } else if let Some(result) = &message.result {
-                card = card.child(text(compact_json(result)).font(k.ty.small).color(c.text_faint).wrap().max_lines(4));
+                card = card.child(
+                    text(error.clone()).font(k.ty.small).color(tone)
+                        .wrap().max_lines(3).min_w(0.0).shrink().selectable(true),
+                );
+            } else {
+                card = card.child(
+                    text(tool_result_label(&message.name, message.result.as_ref()))
+                        .font(k.ty.small).color(soft(k))
+                        .wrap().max_lines(3).min_w(0.0).shrink().selectable(true),
+                );
             }
+
             if let Some(diff) = message.diff.clone() {
                 card = card.child(
                     Button::new(format!("View diff · {}", diff.path))
@@ -484,119 +612,177 @@ fn message_view(message: &ChatMessage, index: usize, k: &Kit) -> El {
     }
 }
 
-fn compact_json(value: &Value) -> String {
-    let text = serde_json::to_string(value).unwrap_or_default();
-    if text.len() > 360 { format!("{}…", &text[..360]) } else { text }
+fn field(value: &Value, key: &str) -> String {
+    value.get(key).and_then(Value::as_str).unwrap_or("").to_owned()
 }
 
+fn short(value: &str, max: usize) -> String {
+    let mut out: String = value.chars().take(max).collect();
+    if value.chars().count() > max {
+        out.push('…');
+    }
+    out
+}
+
+/// A one-line, human description of the call. Raw JSON never appears in the chat.
+fn tool_args_label(name: &str, args: &Value) -> String {
+    match name {
+        "repo_read_file" => format!("Read {}", field(args, "path")),
+        "repo_list_dir" => {
+            let path = field(args, "path");
+            format!("List {}", if path.is_empty() { "." } else { &path })
+        }
+        "repo_search" => {
+            let query = field(args, "query");
+            let path = field(args, "path");
+            if path.is_empty() { format!("Search “{query}”") } else { format!("Search “{query}” in {path}") }
+        }
+        "repo_write_file" => format!("Write {}", field(args, "path")),
+        "repo_edit_file" => format!("Edit {}", field(args, "path")),
+        "repo_shell" => format!("Run {}", short(&field(args, "command"), 140)),
+        "repo_git_status" => "Git status".into(),
+        "repo_git_diff" => "Git diff".into(),
+        _ => tool_label(name),
+    }
+}
+
+fn tool_result_label(name: &str, result: Option<&Value>) -> String {
+    let Some(result) = result else { return "No result".into() };
+    match name {
+        "repo_read_file" => {
+            let bytes = result.get("bytes").and_then(Value::as_u64).unwrap_or(0);
+            let path = field(result, "path");
+            if path.is_empty() { format!("Read {bytes} bytes") } else { format!("Read {bytes} bytes from {path}") }
+        }
+        "repo_list_dir" => {
+            let count = result.get("entries").and_then(Value::as_array).map_or(0, Vec::len);
+            let path = field(result, "path");
+            if path.is_empty() { format!("{count} entries in workspace") } else { format!("{count} entries in {path}") }
+        }
+        "repo_search" => {
+            let count = result.get("count").and_then(Value::as_u64).unwrap_or(0);
+            format!("{count} match{} for “{}”", if count == 1 { "" } else { "es" }, field(result, "query"))
+        }
+        "repo_write_file" | "repo_edit_file" => format!("Saved {}", field(result, "path")),
+        "repo_shell" | "repo_git_status" | "repo_git_diff" => {
+            let output = field(result, "output");
+            if output.trim().is_empty() { "No output".into() } else { short(&output.lines().take(3).collect::<Vec<_>>().join("\n"), 180) }
+        }
+        // Unknown tools still get a sentence, never a blob of JSON in the chat.
+        _ => "Completed".into(),
+    }
+}
+
+/// Compact gate with the actions pinned inside the card. Long text truncates instead of
+/// pushing the buttons out of view; the full string stays in accessibility/copy data.
 fn approvals(s: &State, k: &Kit) -> El {
     if s.approvals.is_empty() {
         return el_none();
     }
-    let c = &k.c;
-    let mut list = col()
-        .key("approvals")
-        .w_full()
-        .gap(10.0)
-        .transition(Transition::offset(0.0, 12.0).combined(Transition::opacity()));
+    let mut list = col().key("approvals").w_full().min_w(0.0).gap(6.0);
 
     for (index, approval) in s.approvals.iter().enumerate() {
-        let approve_index = index;
-        let deny_index = index;
-        let always_index = index;
+        let danger_gate = approval.dangerous;
+        let tone = if danger_gate { danger(k) } else { accent(k) };
         list = list.child(
-            col().key(format!("approval-{index}")).w_full().padding(16.0).gap(12.0)
-                .radius(20.0).continuous_corners()
-                .fill(k.alpha(c.layer_02, 0.9)).backdrop_blur(22.0)
-                .border_gradient(1.0, neon(k, 305.0).alpha(0.65), k.alpha(c.border_base, 0.6))
-                .box_shadow(Shadow { y: 18.0, blur: 46.0, color: oklcha(0.0, 0.0, 0.0, 0.46), ..Shadow::default() })
+            col().key(format!("approval-{index}")).w_full().min_w(0.0).max_w(760.0)
+                .padding(12.0).gap(8.0)
+                .radius(10.0)
+                .fill(k.c.layer_03)
+                .border(1.0, tone)
                 .child(
-                    row().w_full().items_center().gap(10.0)
-                        .child(el().size(9.0, 9.0).radius(5.0).fill(neon(k, 305.0))
-                            .box_shadow(Shadow { blur: 12.0, color: neon(k, 305.0), ..Shadow::default() }))
-                        .child(text("PERMISSION GATE").font(micro(k)).color(c.text_faint))
+                    row().w_full().min_w(0.0).gap(8.0).items_center()
+                        .child(el().size(8.0, 8.0).radius(4.0).fill(tone))
+                        .child(
+                            text(if danger_gate { "DANGEROUS COMMAND" } else { "PERMISSION REQUIRED" })
+                                .font(label(k)).color(tone),
+                        )
+                        .child(text(tool_label(&approval.tool)).font(k.ty.small_medium).color(ink(k)).truncate_middle().shrink())
                         .child(row().grow(1.0))
-                        .child(row().padding(4.0).px(9.0).radius(999.0)
-                            .fill(k.alpha(c.bg_accent, 0.28)).border(1.0, neon(k, 305.0).alpha(0.4))
-                            .child(text(tool_label(&approval.tool)).font(k.ty.mono).color(c.text_accent))),
-                )
-                .child(text(approval.reason.clone()).font(display(k)).color(c.text_base).wrap())
-                .child(
-                    col().w_full().padding(10.0).radius(12.0).fill(k.alpha(c.bg_deep, 0.72))
-                        .border(1.0, k.alpha(c.border_base, 0.5))
-                        .child(text(approval.preview.clone()).font(k.ty.mono).color(c.text_muted).wrap().selectable(true)),
+                        .child(text("APPROVAL GATE").font(label(k)).color(dim(k))),
                 )
                 .child(
-                    row().w_full().gap(8.0).justify_end()
-                        .child(Button::new("Deny").variant(ButtonVariant::Danger).control_size(ControlSize::Small)
-                            .on_press(move |s: &mut State| answer_approval(s, deny_index, false, false))
-                            .build(k).key(format!("deny-{index}")))
-                        .child(Button::new("Always").control_size(ControlSize::Small)
-                            .on_press(move |s: &mut State| answer_approval(s, always_index, true, true))
-                            .build(k).key(format!("approve-always-{index}")))
-                        .child(Button::new("Approve").variant(ButtonVariant::Contrast).control_size(ControlSize::Small)
-                            .on_press(move |s: &mut State| answer_approval(s, approve_index, true, false))
-                            .build(k).key(format!("approve-{index}"))),
+                    text(approval.reason.clone()).font(k.ty.small_medium).color(ink(k))
+                        .w_full().min_w(0.0).truncate_middle().selectable(true),
+                )
+                .child(
+                    text(approval.preview.clone()).font(k.ty.mono).color(soft(k))
+                        .w_full().min_w(0.0).truncate_middle().selectable(true),
+                )
+                .child(
+                    row().w_full().min_w(0.0).gap(8.0).items_center().justify_end()
+                        .child(
+                            Button::new("Deny").variant(ButtonVariant::Danger).control_size(ControlSize::Small)
+                                .on_press(move |s: &mut State| answer_approval(s, index, false, false))
+                                .build(k).key(format!("deny-{index}")).w(64.0),
+                        )
+                        .child(if danger_gate { el_none() } else {
+                            Button::new("Always").control_size(ControlSize::Small)
+                                .variant(ButtonVariant::Outline)
+                                .on_press(move |s: &mut State| answer_approval(s, index, true, true))
+                                .build(k).key(format!("approve-always-{index}")).w(72.0)
+                        })
+                        .child(
+                            Button::new("Approve").variant(ButtonVariant::Contrast).control_size(ControlSize::Small)
+                                .on_press(move |s: &mut State| answer_approval(s, index, true, false))
+                                .build(k).key(format!("approve-{index}")).w(84.0),
+                        ),
                 ),
         );
     }
-    list
+    row().key("approvals-dock").w_full().min_w(0.0).justify_center().px(20.0)
+        .child(list.w_full())
 }
 
 fn diagnostics(s: &State, k: &Kit) -> El {
     if s.diagnostics.is_empty() {
         return el_none();
     }
-    let c = &k.c;
-    col()
-        .key("diagnostics")
-        .w_full()
-        .h(140.0)
-        .gap(7.0)
-        .padding(11.0)
-        .radius(16.0)
-        .continuous_corners()
-        .fill(k.alpha(c.layer_02, 0.86)).backdrop_blur(18.0)
-        .border_gradient(1.0, oklcha(0.68, 0.17, 25.0, 0.5), k.alpha(c.border_base, 0.6))
-        .transition(Transition::offset(0.0, 10.0).combined(Transition::opacity()))
-        .child(
-            row().key("diagnostics-header").w_full().gap(8.0).items_center()
-                .child(text("DIAGNOSTICS").font(micro(k)).color(oklcha(0.68, 0.17, 25.0, 1.0)))
-                .child(row().grow(1.0))
-                .child(
-                    Button::new("Copy all").control_size(ControlSize::Small)
-                        .on_press_tx(|s: &mut State, tx| {
-                            tx.copy(diagnostics_text(s));
-                            s.status = "Diagnostics copied".into();
-                        })
-                        .build(k).key("copy-diagnostics"),
-                )
-                .child(
-                    Button::new("Clear").control_size(ControlSize::Small).variant(ButtonVariant::Ghost)
-                        .on_press(clear_diagnostics).build(k).key("clear-diagnostics"),
-                ),
-        )
-        .child(
-            col().key("diagnostics-log").w_full().h(88.0).min_h(0.0).scroll(ScrollSpec::stick_bottom())
-                .child(text(diagnostics_text(s)).font(k.ty.mono).color(c.text_muted).wrap().selectable(true)),
-        )
+    let latest = s.diagnostics.last().cloned().unwrap_or_default();
+    row().key("diagnostics-dock").w_full().min_w(0.0).justify_center().px(20.0).child(
+        col().key("diagnostics").w_full().min_w(0.0).max_w(760.0)
+            .padding(10.0).gap(6.0)
+            .radius(8.0)
+            .fill(k.c.layer_03)
+            .border(1.0, danger(k))
+            .child(
+                row().key("diagnostics-header").w_full().min_w(0.0).gap(8.0).items_center()
+                    .child(text("DIAGNOSTICS").font(label(k)).color(danger(k)))
+                    .child(row().grow(1.0))
+                    .child(
+                        Button::new("Copy all").control_size(ControlSize::Small)
+                            .on_press_tx(|s: &mut State, tx| {
+                                tx.copy(diagnostics_text(s));
+                                s.status = "Diagnostics copied".into();
+                            })
+                            .build(k).key("copy-diagnostics").w(68.0),
+                    )
+                    .child(
+                        Button::new("Clear").control_size(ControlSize::Small).variant(ButtonVariant::Ghost)
+                            .on_press(clear_diagnostics).build(k).key("clear-diagnostics").w(52.0),
+                    ),
+            )
+            .child(
+                text(latest).font(k.ty.small).color(ink(k))
+                    .w_full().min_w(0.0).truncate_middle().selectable(true),
+            ),
+    )
 }
 
 fn composer(s: &State, k: &Kit) -> El {
-    let c = &k.c;
     row()
         .key("composer-dock")
         .w_full()
+        .min_w(0.0)
         .px(20.0)
         .pt(8.0)
-        .pb(18.0)
+        .pb(14.0)
         .justify_center()
         .child(
-            col().key("composer-box").w_full().max_w(880.0).padding(12.0).gap(8.0)
-                .radius(22.0).continuous_corners()
-                .fill(k.alpha(c.layer_02, 0.78)).backdrop_blur(24.0)
-                .border_gradient(1.0, k.alpha(c.white, 0.17), k.alpha(c.border_base, 0.45))
-                .box_shadow(Shadow { y: 16.0, blur: 42.0, color: oklcha(0.0, 0.0, 0.0, 0.42), ..Shadow::default() })
+            col().key("composer-box").w_full().min_w(0.0).max_w(900.0).padding(11.0).gap(8.0)
+                .radius(10.0)
+                .fill(k.c.layer_02)
+                .border(1.0, k.c.border_base)
                 .child(
                     TextArea::new(&s.draft)
                         .label("Message")
@@ -607,11 +793,13 @@ fn composer(s: &State, k: &Kit) -> El {
                         .on_edit(|s: &mut State| &mut s.draft)
                         .on_submit(send_prompt)
                         .build(k)
-                        .key("composer"),
+                        .key("composer")
+                        .min_w(0.0)
+                        .shrink(),
                 )
                 .child(
-                    row().w_full().items_center().justify_between()
-                        .child(text("ENTER TO SEND · SHIFT+ENTER FOR NEWLINE").font(micro(k)).color(c.text_faint))
+                    row().w_full().min_w(0.0).items_center().justify_between()
+                        .child(text("ENTER TO SEND · SHIFT+ENTER FOR NEWLINE").font(label(k)).color(dim(k)))
                         .child(
                             Button::new(if s.busy { "Stop" } else { "Send" })
                                 .variant(if s.busy { ButtonVariant::Danger } else { ButtonVariant::Submit })
@@ -620,38 +808,37 @@ fn composer(s: &State, k: &Kit) -> El {
                                     if s.busy { stop(s); } else { send_prompt(s, tx); }
                                 })
                                 .build(k)
-                                .key("send"),
+                                .key("send")
+                                .w(64.0),
                         ),
                 ),
         )
 }
 
 fn diff_pane(s: &State, k: &Kit) -> El {
-    let c = &k.c;
     let path = s.diff.as_ref().map(|d| d.path.clone()).unwrap_or_default();
     col()
         .key("diff-pane")
         .w_full()
         .h_full()
         .min_h(0.0)
-        .fill(k.alpha(c.bg_base, 0.94))
-        .linear_gradient(
-            PI,
-            &[(0.0, k.alpha(c.layer_01, 0.65)), (1.0, k.alpha(c.bg_base, 0.95))],
-        )
+        .fill(k.c.page)
         .child(
-            row().key("diff-header").w_full().h(56.0).px(16.0).gap(10.0).items_center()
-                .child(text("DIFF INSPECTOR").font(micro(k)).color(c.text_faint))
-                .child(mini_chip(&path, k))
+            row().key("diff-header").w_full().h(52.0).px(14.0).gap(10.0).items_center()
+                .child(text("DIFF INSPECTOR").font(label(k)).color(dim(k)))
+                .child(text(path).font(k.ty.small_medium).color(ink(k)).truncate_middle().shrink())
                 .child(row().grow(1.0))
-                .child(Button::new("Close").control_size(ControlSize::Small).variant(ButtonVariant::Ghost)
-                    .on_press(close_diff).build(k).key("close-diff")),
+                .child(
+                    Button::new("Close").control_size(ControlSize::Small).variant(ButtonVariant::Outline)
+                        .on_press(close_diff).build(k).key("close-diff").w(58.0),
+                ),
         )
         .child(
             DiffView::new(
                 |s: &State| &s.diff.as_ref().expect("diff panel requires a diff").state,
                 |s: &mut State| &mut s.diff.as_mut().expect("diff panel requires a diff").state,
             )
+            .code_font(TextStyle { size: 13.5, line_height: 21.0, ..k.ty.mono })
             .build(s, k),
         )
 }

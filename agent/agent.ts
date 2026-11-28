@@ -45,6 +45,20 @@ class MockAdapter {
         usage: { prompt_tokens: 120, completion_tokens: 40 },
       };
     }
+    if (/dangerous|rm\s+-rf/i.test(userText)) {
+      return {
+        text: 'I’ll try a cleanup command to verify the dangerous-command gate.',
+        toolCalls: [{
+          id: 'mock-dangerous',
+          type: 'function',
+          function: {
+            name: 'repo_shell',
+            arguments: JSON.stringify({ command: 'rm -rf .selftest-unsafe' }),
+          },
+        }],
+        usage: { prompt_tokens: 95, completion_tokens: 25 },
+      };
+    }
     if (/write|edit/i.test(userText)) {
       return {
         text: 'I’ll write a small note to verify the approval gate.',

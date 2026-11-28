@@ -4,13 +4,48 @@ use rune_kit::shell::PaneState;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::bridge::Bridge;
+use crate::{bridge::Bridge, theme};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
     User,
     Assistant,
     Tool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ApprovalMode {
+    #[default]
+    Ask,
+    Auto,
+    Locked,
+}
+
+impl ApprovalMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            ApprovalMode::Ask => "Ask",
+            ApprovalMode::Auto => "Auto",
+            ApprovalMode::Locked => "Locked",
+        }
+    }
+
+    pub fn detail(self) -> &'static str {
+        match self {
+            ApprovalMode::Ask => "Ask every action",
+            ApprovalMode::Auto => "Routine actions flow",
+            ApprovalMode::Locked => "Nothing bypasses a prompt",
+        }
+    }
+
+    fn next(self) -> Self {
+        match self {
+            ApprovalMode::Ask => ApprovalMode::Auto,
+            ApprovalMode::Auto => ApprovalMode::Locked,
+            ApprovalMode::Locked => ApprovalMode::Ask,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -78,6 +113,8 @@ pub struct SessionMeta {
     #[serde(default)]
     pub running: bool,
     #[serde(default)]
+    pub approval_mode: ApprovalMode,
+    #[serde(default)]
     pub preview: String,
 }
 
@@ -98,21 +135,32 @@ pub struct ProviderInfo {
     pub needs_key: bool,
 }
 
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectInfo {
+    pub name: String,
+    pub path: String,
+}
+
 #[derive(Clone)]
 pub struct Approval {
     pub wire_id: u64,
+    #[allow(dead_code)]
     pub id: String,
+    #[allow(dead_code)]
     pub session_id: String,
     pub tool: String,
     pub reason: String,
     pub preview: String,
+    pub dangerous: bool,
 }
 
 pub struct State {
     pub cwd: String,
+    pub maxx_home: String,
+    pub projects: Vec<ProjectInfo>,
     pub provider: String,
     pub model: String,
-    pub api_key: String,
     pub has_key: bool,
     pub auto_approve: bool,
     pub providers: Vec<ProviderInfo>,
@@ -126,22 +174,44 @@ pub struct State {
     pub pending_session_get: Option<String>,
     pub draft: TextEdit,
     pub api_key_edit: TextEdit,
+    pub new_project_edit: TextEdit,
+    pub maxx_home_edit: TextEdit,
     pub diff: Option<AppDiff>,
     pub show_settings: bool,
     pub sidebar: PaneState,
     pub inspector: PaneState,
     pub bridge: Option<Bridge>,
+    pub dark: bool,
+}
+
+impl State {
+    pub fn selected_mode(&self) -> ApprovalMode {
+        self.sessions
+            .iter()
+            .find(|session| session.id == self.selected)
+            .map_or(ApprovalMode::default(), |session| session.approval_mode)
+    }
+}
+
+fn default_home() -> String {
+    std::env::var("RUNEMAX_HOME")
+        .or_else(|_| std::env::var("QFLOW_CWD"))
+        .unwrap_or_else(|_| {
+            std::env::current_dir()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| ".".into())
+        })
 }
 
 impl Default for State {
     fn default() -> Self {
+        let home = default_home();
         State {
-            cwd: std::env::var("QFLOW_CWD").unwrap_or_else(|_| std::env::current_dir()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_else(|_| ".".into())),
+            cwd: home.clone(),
+            maxx_home: home,
+            projects: Vec::new(),
             provider: String::new(),
             model: String::new(),
-            api_key: String::new(),
             has_key: false,
             auto_approve: false,
             providers: Vec::new(),
@@ -155,11 +225,14 @@ impl Default for State {
             pending_session_get: None,
             draft: TextEdit::new(""),
             api_key_edit: TextEdit::new(""),
+            new_project_edit: TextEdit::new(""),
+            maxx_home_edit: TextEdit::new(""),
             diff: None,
             show_settings: false,
             sidebar: PaneState::new(248.0).range(180.0, 420.0),
             inspector: PaneState::new(380.0).range(260.0, 640.0),
             bridge: None,
+            dark: theme::load_dark(),
         }
     }
 }
@@ -252,11 +325,23 @@ fn apply_config(state: &mut State, value: &Value) {
     if let Some(cwd) = value.get("cwd").and_then(Value::as_str) {
         state.cwd = cwd.to_owned();
     }
+    if let Some(home) = value.get("maxxHome").and_then(Value::as_str) {
+        state.maxx_home = home.to_owned();
+    }
     if let Some(has_key) = value.get("hasKey").and_then(Value::as_bool) {
         state.has_key = has_key;
     }
     if let Some(auto) = value.get("autoApprove").and_then(Value::as_bool) {
         state.auto_approve = auto;
+    }
+}
+
+fn apply_workspace(state: &mut State, value: &Value) {
+    apply_config(state, value);
+    if let Some(projects) = value.get("projects").and_then(Value::as_array) {
+        state.projects = projects.iter()
+            .filter_map(|p| serde_json::from_value::<ProjectInfo>(p.clone()).ok())
+            .collect();
     }
 }
 
@@ -287,6 +372,7 @@ fn message_from_value(value: &Value) -> Option<ChatMessage> {
 pub fn apply_event(state: &mut State, method: &str, params: &Value) {
     match method {
         "config.changed" => apply_config(state, params),
+        "workspace.changed" => apply_workspace(state, params),
         "session.added" | "session.updated" => {
             let selected = state.selected.clone();
             upsert_session(&mut state.sessions, params);
@@ -362,9 +448,6 @@ pub fn apply_event(state: &mut State, method: &str, params: &Value) {
                 format!("Error: {error}")
             };
             patch_session(state, &session_id, Some(false), Some(if ok { "Done" } else { "Failed" }));
-            if let Some(session) = state.sessions.iter_mut().find(|s| s.id == session_id) {
-                session.running = false;
-            }
         }
         _ => {}
     }
@@ -382,6 +465,7 @@ pub fn apply_server_request(state: &mut State, wire_id: u64, method: &str, param
         tool: text(params, "tool"),
         reason: text(params, "reason"),
         preview: text(params, "preview"),
+        dangerous: bool_value(params, "dangerous"),
     });
     state.busy = true;
     state.status = format!("Approval required: {}", tool_label(&text(params, "tool")));
@@ -408,22 +492,22 @@ pub fn apply_response(
             if let Some(providers) = result.get("providers").and_then(Value::as_array) {
                 state.providers = providers.iter().filter_map(|p| serde_json::from_value(p.clone()).ok()).collect();
             }
-            if let Some(config) = result.get("config") {
-                apply_config(state, config);
-            }
+            apply_workspace(state, result);
             state.status = "Ready · runemaxx agent connected".into();
         }
         "config.set" => {
-            if let Some(config) = result.get("config") {
-                apply_config(state, config);
-            } else {
-                apply_config(state, result);
-            }
+            let config = result.get("config").unwrap_or(result);
+            apply_workspace(state, config);
             state.status = "Configuration updated".into();
+        }
+        "workspace.list" | "workspace.create" | "workspace.select" => {
+            apply_workspace(state, result);
+            state.status = if method == "workspace.list" { "Projects synced".into() } else { "Workspace ready".into() };
         }
         "session.list" => {
             if let Some(list) = result.as_array() {
                 state.sessions = list.iter().filter_map(|s| serde_json::from_value(s.clone()).ok()).collect();
+                state.sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
                 if state.selected.is_empty() {
                     state.selected = state.sessions.first().map(|s| s.id.clone()).unwrap_or_default();
                 }
@@ -450,6 +534,10 @@ pub fn apply_response(
             state.diff = None;
             request_session(state, &id);
             state.status = "New session ready".into();
+        }
+        "session.setApproval" => {
+            upsert_session(&mut state.sessions, result);
+            state.status = format!("Approval: {}", text(result, "approvalMode"));
         }
         "session.updated" => upsert_session(&mut state.sessions, result),
         "prompt" => {
@@ -532,6 +620,25 @@ pub fn answer_approval(state: &mut State, index: usize, approved: bool, always: 
     }
 }
 
+pub fn set_approval_mode(state: &mut State, mode: ApprovalMode) {
+    let session_id = state.selected.clone();
+    if session_id.is_empty() {
+        return;
+    }
+    if let Some(session) = state.sessions.iter_mut().find(|s| s.id == session_id) {
+        session.approval_mode = mode;
+    }
+    if let Some(bridge) = bridge(state) {
+        bridge.request("session.setApproval", json!({ "sessionId": session_id, "mode": mode.label() }));
+    }
+    state.status = format!("Approval · {} — {}", mode.label(), mode.detail());
+}
+
+pub fn cycle_approval_mode(state: &mut State) {
+    let next = state.selected_mode().next();
+    set_approval_mode(state, next);
+}
+
 pub fn set_provider(state: &mut State, provider: String) {
     let model = state.providers.iter().find(|p| p.id == provider)
         .map(|p| p.default_model.clone())
@@ -539,12 +646,14 @@ pub fn set_provider(state: &mut State, provider: String) {
     if let Some(bridge) = bridge(state) {
         bridge.request("config.set", json!({ "provider": provider, "model": model }));
     }
+    state.status = format!("Provider · {provider}");
 }
 
 pub fn set_model(state: &mut State, model: String) {
     if let Some(bridge) = bridge(state) {
         bridge.request("config.set", json!({ "model": model }));
     }
+    state.status = format!("Model · {model}");
 }
 
 pub fn save_api_key(state: &mut State) {
@@ -553,12 +662,55 @@ pub fn save_api_key(state: &mut State) {
     if let Some(bridge) = bridge(state) {
         bridge.request("config.set", json!({ "apiKey": key }));
     }
+    state.status = if key.is_empty() { "API key cleared".into() } else { "API key stored locally".into() };
 }
 
 pub fn toggle_auto_approve(state: &mut State) {
     let next = !state.auto_approve;
     if let Some(bridge) = bridge(state) {
         bridge.request("config.set", json!({ "autoApprove": next }));
+    }
+    state.status = format!("Default approval · {}", if next { "Auto" } else { "Ask" });
+}
+
+pub fn toggle_theme(state: &mut State) {
+    state.dark = !state.dark;
+    theme::save_dark(state.dark);
+    state.status = format!("Theme · {}", if state.dark { "Dark" } else { "Light" });
+}
+
+pub fn create_project(state: &mut State) {
+    let name = state.new_project_edit.text.trim().to_owned();
+    if name.is_empty() {
+        return;
+    }
+    state.new_project_edit = TextEdit::new("");
+    state.status = format!("Creating project · {name}");
+    if let Some(bridge) = bridge(state) {
+        bridge.request("workspace.create", json!({ "name": name }));
+    }
+}
+
+pub fn select_project(state: &mut State, path: String) {
+    if path.is_empty() || path == state.cwd {
+        return;
+    }
+    state.cwd = path.clone();
+    state.status = "Switching project…".into();
+    if let Some(bridge) = bridge(state) {
+        bridge.request("workspace.select", json!({ "path": path }));
+    }
+}
+
+pub fn save_maxx_home(state: &mut State) {
+    let home = state.maxx_home_edit.text.trim().to_owned();
+    if home.is_empty() {
+        return;
+    }
+    state.maxx_home_edit = TextEdit::new("");
+    state.status = "Setting MAXX home…".into();
+    if let Some(bridge) = bridge(state) {
+        bridge.request("config.set", json!({ "maxxHome": home }));
     }
 }
 
@@ -583,9 +735,15 @@ pub fn seed_chat(state: &mut State) {
     state.provider = "deepseek".into();
     state.model = "deepseek-chat".into();
     state.has_key = true;
+    state.maxx_home = "~/runemaxx".into();
+    state.cwd = "~/runemaxx/demo".into();
+    state.projects = vec![
+        ProjectInfo { name: "demo".into(), path: "~/runemaxx/demo".into() },
+        ProjectInfo { name: "rune-lab".into(), path: "~/runemaxx/rune-lab".into() },
+    ];
     state.sessions = vec![
-        SessionMeta { id: "demo-1".into(), title: "Add retry jitter".into(), updated_at: 2, running: false, preview: "Done".into() },
-        SessionMeta { id: "demo-2".into(), title: "Inspect auth flow".into(), updated_at: 1, running: false, preview: "Found it".into() },
+        SessionMeta { id: "demo-1".into(), title: "Add retry jitter".into(), updated_at: 2, running: false, approval_mode: ApprovalMode::Ask, preview: "Done".into() },
+        SessionMeta { id: "demo-2".into(), title: "Inspect auth flow".into(), updated_at: 1, running: false, approval_mode: ApprovalMode::Auto, preview: "Found it".into() },
     ];
     state.selected = "demo-1".into();
     state.messages = vec![
@@ -602,12 +760,24 @@ pub fn seed_approval(state: &mut State) {
         wire_id: 1,
         id: "approval-1".into(),
         session_id: "demo-1".into(),
-        tool: "repo_edit_file".into(),
-        reason: "Edit src/net/backoff.rs".into(),
-        preview: "replace 86 chars with 164".into(),
+        tool: "repo_shell".into(),
+        reason: "Dangerous shell command".into(),
+        preview: "rm -rf build/cache".into(),
+        dangerous: true,
     });
-    state.status = "Approval required: repo.edit_file".into();
-    push_diagnostic(state, "Demo: approval required for repo_edit_file");
+    state.status = "Approval required: repo.shell".into();
+    push_diagnostic(state, "Demo: destructive command requires confirmation");
+}
+
+pub fn seed_controls(state: &mut State) {
+    seed_chat(state);
+    state.show_settings = true;
+    state.providers = vec![
+        ProviderInfo { id: "deepseek".into(), label: "DeepSeek".into(), default_model: "deepseek-chat".into(), models: vec!["deepseek-chat".into(), "deepseek-reasoner".into()], needs_key: true },
+        ProviderInfo { id: "openai".into(), label: "OpenAI".into(), default_model: "gpt-4o-mini".into(), models: vec!["gpt-4o-mini".into(), "gpt-4o".into()], needs_key: true },
+        ProviderInfo { id: "ollama".into(), label: "Ollama".into(), default_model: "qwen2.5-coder".into(), models: vec!["qwen2.5-coder".into()], needs_key: false },
+    ];
+    state.status = "Controls · model, key, folder, approval".into();
 }
 
 pub fn seed_diff(state: &mut State) {

@@ -2,12 +2,12 @@
 
 A Copilot-style coding agent desktop app: **runemaxx** is the agentic core (Bun/TypeScript, built on qflow), **Rune** is the native GPU-rendered UI (Rust). The two processes talk over a small bidirectional NDJSON channel on stdin/stdout, so either side can be tested independently.
 
-This is v1: streaming chat, sessions sidebar, file/search/git/shell tools, approval gates with an "always allow" option, and a real split/unified diff inspector.
+This is v1: streaming chat, sessions sidebar, file/search/git/shell tools, per-session approval modes, destructive-command gates, a MAXX projects folder, and a real split/unified diff inspector.
 
 ```
 ┌─────────────────────────────────────────────────────────┐
 │ Rune app (Rust)                                         │
-│  sessions │ chat + tool cards + approval │ diff inspector│
+│ sessions+projects │ chat + compact gates │ diff inspector │
 │       NDJSON over stdio (bridge.rs)                     │
 ├─────────────────────────────────────────────────────────┤
 │ runemaxx agent (Bun/TS, qflow)                          │
@@ -21,7 +21,7 @@ This is v1: streaming chat, sessions sidebar, file/search/git/shell tools, appro
 
 - runemaxx's agent core is Bun-only and ESM-only; Rune is a native Rust renderer. A JSON-line protocol keeps each side in its native runtime with no FFI.
 - The agent uses qflow's `AsyncFlow`, `AsyncNode`, `LLMNode`, `ToolSpec` and `ToolRegistry`. Native tool calls (rather than `AgentEngine`'s JSON-in-a-prompt loop) keep assistant text streamable and work across OpenAI-compatible, DeepSeek, Anthropic and Ollama adapters.
-- The UI uses Rune's GPU visuals — gradients, glass panels, luminous ambient layers, spring transitions — plus `rune-kit`'s markdown and diff components.
+- The UI uses flat, opaque high-contrast light and dark themes plus `rune-kit`'s markdown and diff components.
 
 ## Requirements
 
@@ -46,6 +46,7 @@ To use a real provider, edit the generated `.env`:
 QFLOW_MOCK=0
 DEEPSEEK_API_KEY=sk-...
 # or OPENAI_API_KEY / OPENROUTER_API_KEY / ANTHROPIC_API_KEY
+# RUNEMAX_HOME=C:/path/to/your/MAXX-projects
 # QFLOW_CWD=C:/path/to/the/project/you/want/the/agent/to/edit
 ```
 
@@ -55,7 +56,11 @@ Then run the same command again:
 bun run start
 ```
 
-Bun loads `.env` automatically and the value is inherited by the Rust app and its child agent. `.env` is gitignored; only `.env.example` is committed. You can also change provider/model/key from the app's **Settings** panel — the key is sent to the child agent over stdin and is never written to disk.
+Bun loads `.env` automatically and the value is inherited by the Rust app and its child agent. `.env` is gitignored; only `.env.example` is committed.
+
+MAXX projects are direct child folders of `RUNEMAX_HOME`, which defaults to `~/runemaxx`. The folder is created on startup. Use the sidebar's **PROJECTS** card to create or switch projects; use **Controls** in the toolbar to change provider, model, API key, and the MAXX home folder. The **PERMISSIONS** bar is always visible above the chat with Ask / Auto / Locked for the active session; new sessions use the default set in **Controls**. UI changes are persisted in a local settings file outside the projects folder, so they survive restarts. Values set explicitly in `.env` still provide the initial defaults.
+
+The toolbar's **Dark / Light** button switches between two flat, opaque high-contrast themes and saves the choice. Set `RUNEMAX_THEME=light` or `RUNEMAX_THEME=dark` in `.env` to force one at startup.
 
 Other useful commands:
 
@@ -75,9 +80,12 @@ cargo build --manifest-path app/Cargo.toml
 $bin = 'target\debug\runemaxx.exe'
 
 & $bin --list-scenes
-& $bin --scene chat --snap target/chat.png --size 1180x760 --settle
-& $bin --scene approval --snap target/approval.png --settle
-& $bin --scene diff --snap target/diff.png --settle
+& $bin --scene chat --snap target/headless/chat.png --size 1180x760 --settle
+& $bin --scene light --snap target/headless/light.png --settle
+& $bin --scene approval --snap target/headless/approval.png --settle
+& $bin --scene approval-light --snap target/headless/approval-light.png --settle
+& $bin --scene controls --snap target/headless/controls.png --settle
+& $bin --scene diff --snap target/headless/diff.png --settle
 & $bin --scene chat --tree target/tree.json --settle
 & $bin --scene chat --script app/scripts/compose.json --snap target/composed.png --settle
 ```
@@ -99,7 +107,7 @@ One JSON object per line. Requests expect a response; events are one-way.
 {"t":"req","id":12,"method":"approval.request","params":{"tool":"repo_edit_file","reason":"...","preview":"..."}}
 ```
 
-Methods: `initialize`, `config.set`, `session.new/list/get/delete`, `prompt`, `cancel`, `shutdown`; events: `assistant.start/delta/end`, `tool.start/end`, `turn.start/end`, `session.added/updated`, `config.changed`.
+Methods: `initialize`, `config.set`, `workspace.list/create/select`, `session.new/list/get/delete/setApproval`, `prompt`, `cancel`, `shutdown`; events: `assistant.start/delta/end`, `tool.start/end`, `turn.start/end`, `session.added/updated`, `config.changed`, `workspace.changed`.
 
 ## Tools and approvals
 
@@ -107,12 +115,17 @@ Methods: `initialize`, `config.set`, `session.new/list/get/delete`, `prompt`, `c
 | --- | --- | --- |
 | `repo_read_file`, `repo_list_dir`, `repo_search` | read | automatic |
 | `repo_write_file`, `repo_edit_file` | write | prompt; diff appears in inspector |
-| `repo_shell` | execute | prompt |
-| `repo_git_status`, `repo_git_diff` | read | automatic |
+| `repo_shell` | execute | prompt; destructive commands always prompt |
 
 Wire names use underscores because DeepSeek/OpenAI-compatible tool-name validation rejects `.`. The UI renders them with dots.
 
-Paths are confined to `QFLOW_CWD`. "Always" adds the tool to an in-process allow-list; "auto-approve" in Settings disables all gates. Writes emit before/after text and Rune renders it with `FileDiff::from_texts`.
+Paths are confined to the active project under `RUNEMAX_HOME`. Each session has its own approval mode:
+
+- **Ask** — prompt for every write/shell action.
+- **Auto** — routine actions flow; "always allow" is remembered per session and per action.
+- **Locked** — every action prompts, even ones previously allowed.
+
+Destructive shell commands (`rm -rf`, `rmdir /s`, `Remove-Item -Recurse`, `git clean -fdx`, `git reset --hard`, force push, `sudo`, pipe-to-shell, and similar) **always** open a compact gate, in every mode, and cannot be covered by "Always". The gate hides **Always** for those commands. Writes emit before/after text and Rune renders it with `FileDiff::from_texts`.
 
 ## Roadmap
 

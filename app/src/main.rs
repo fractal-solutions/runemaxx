@@ -1,12 +1,23 @@
 mod bridge;
 mod protocol;
 mod state;
+mod theme;
 mod view;
 
 use bridge::Bridge;
 use rune::AppSpec;
 use serde_json::json;
-use state::{push_diagnostic, seed_approval, seed_chat, seed_diff, State};
+use state::{push_diagnostic, seed_approval, seed_chat, seed_controls, seed_diff, State};
+
+fn seed_light(state: &mut State) {
+    seed_chat(state);
+    state.dark = false;
+}
+
+fn seed_approval_light(state: &mut State) {
+    seed_approval(state);
+    state.dark = false;
+}
 
 fn spec() -> AppSpec<State> {
     AppSpec {
@@ -14,7 +25,10 @@ fn spec() -> AppSpec<State> {
         families: rune_theme_opencode::FAMILIES,
         scenes: &[
             ("chat", seed_chat as fn(&mut State)),
+            ("light", seed_light as fn(&mut State)),
             ("approval", seed_approval as fn(&mut State)),
+            ("approval-light", seed_approval_light as fn(&mut State)),
+            ("controls", seed_controls as fn(&mut State)),
             ("diff", seed_diff as fn(&mut State)),
         ],
         ..AppSpec::new("runemaxx · Agentic Studio", (1180.0, 760.0), State::default, view::view)
@@ -38,6 +52,7 @@ fn main() {
                 handle.update(move |state, _tx| state.bridge = Some(state_bridge));
                 bridge.request("initialize", json!({}));
                 bridge.request("session.list", json!({}));
+                bridge.request("workspace.list", json!({}));
             }
             Err(error) => {
                 handle.update(move |state, _tx| {
