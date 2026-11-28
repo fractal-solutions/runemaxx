@@ -15,7 +15,7 @@ Maxx pairs a Bun/qflow agent core with a fast Rune GPU interface. It can inspect
 ## Highlights
 
 - **Streaming chat** with readable tool calls and no raw JSON in the conversation.
-- **Project workspaces** under one MAXX folder; switch folders from the sidebar.
+- **Project workspaces** under one MAXX folder; switch, ZIP-export, and typed-confirm delete from the sidebar.
 - **Session titles** generated from your first request, so the sidebar stays scannable.
 - **Per-session approval modes** — Ask, Auto, and Locked — with destructive commands always gated.
 - **Built-in diff viewer** for file writes and edits.
@@ -65,6 +65,10 @@ Use the **PROJECTS** card in the sidebar to:
 
 - create a new project folder with **New folder** and **Create**
 - select an existing folder as the working directory
+- press **ZIP** to export a project through a native **Save as** dialog
+- press **×** to delete a project after typing its exact folder name
+
+Exports include the whole folder (including empty directories) and are written where you choose; Maxx refuses to save an archive inside the folder being zipped. Deletion is limited to direct children of `RUNEMAX_HOME`, and the agent also checks the typed name before removing anything. If you delete the active project, Maxx moves the working directory back to the MAXX home folder.
 
 The active folder is shown in the **PROJECT** strip above the chat. Maxx confines file tools to that folder.
 
@@ -148,7 +152,7 @@ Values set in `.env` provide startup defaults; values changed in **Controls** pe
 ## Development
 
 ```powershell
-bun run selftest    # offline protocol, retry, approval, and title smoke test
+bun run selftest    # offline protocol, retry, approval, title, ZIP, and delete smoke test
 bun run icon        # regenerate app/assets/maxx-icon.png
 bun run app         # run the native app directly (requires Cargo on PATH)
 bun run agent:mock  # run just the agent with the mock adapter

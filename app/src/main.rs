@@ -8,8 +8,8 @@ use bridge::Bridge;
 use rune::{AppSpec, ImageCache, Waker};
 use serde_json::json;
 use state::{
-    push_diagnostic, seed_approval, seed_chat, seed_controls, seed_diff, ChatMessage, Role, State,
-    TurnPhase,
+    push_diagnostic, seed_approval, seed_chat, seed_controls, seed_delete, seed_diff, ChatMessage,
+    Role, State, TurnPhase,
 };
 
 /// One asset for the in-app mark and the window/taskbar icon.
@@ -68,6 +68,7 @@ fn spec() -> AppSpec<State> {
             ("failure", seed_failure as fn(&mut State)),
             ("failure-light", seed_failure_light as fn(&mut State)),
             ("controls", seed_controls as fn(&mut State)),
+            ("delete", seed_delete as fn(&mut State)),
             ("diff", seed_diff as fn(&mut State)),
         ],
         setup: Some(setup_logo),

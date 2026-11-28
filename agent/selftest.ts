@@ -1,6 +1,6 @@
 /** End-to-end protocol smoke test for the runemaxx agent (mock provider, no API key). */
 import { spawn } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -67,6 +67,17 @@ function request(method: string, params: any = {}): Promise<any> {
     pending.set(id, { resolve, reject });
     child.stdin.write(`${JSON.stringify({ t: 'req', id, method, params })}\n`);
   });
+}
+
+async function expectReject(promise: Promise<any>, pattern: RegExp): Promise<void> {
+  try {
+    await promise;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (!pattern.test(message)) throw new Error(`expected rejection matching ${pattern}, got: ${message}`);
+    return;
+  }
+  throw new Error(`expected rejection matching ${pattern}, but request succeeded`);
 }
 
 function waitFor(method: string, timeoutMs = 15000): Promise<any> {
@@ -165,6 +176,26 @@ try {
   const listed = await request('workspace.list');
   if (!listed.projects.some((p: any) => p.name === 'Demo Project')) throw new Error('new project missing from list');
 
+  writeFileSync(join(created.path, 'note.txt'), 'Maxx export smoke test\n', 'utf8');
+  const zipPath = join(tempHome, 'demo-project.zip');
+  const exported = await request('workspace.export', { path: created.path, outputPath: zipPath });
+  if (!exported.ok || exported.fileCount < 1 || exported.bytes < 100) throw new Error('ZIP export failed');
+  if (readFileSync(zipPath).subarray(0, 2).toString('latin1') !== 'PK') throw new Error('export is not a ZIP');
+  await expectReject(
+    request('workspace.export', { path: created.path, outputPath: join(created.path, 'inside.zip') }),
+    /outside the project/,
+  );
+
+  await expectReject(
+    request('workspace.delete', { path: created.path, confirm: 'not-the-name' }),
+    /exactly/,
+  );
+  if (!existsSync(created.path)) throw new Error('wrong confirmation still deleted the project');
+  const deleted = await request('workspace.delete', { path: created.path, confirm: created.name });
+  if (!deleted.ok || existsSync(created.path)) throw new Error('typed-confirm deletion failed');
+  if (deleted.cwd !== maxxHome) throw new Error('deleting the active project did not restore MAXX home');
+  await expectReject(request('workspace.delete', { path: root, confirm: 'runemaxx' }), /direct child/);
+
   const secondHome = join(tempHome, 'MAXX-next');
   const moved = await request('config.set', { maxxHome: secondHome });
   if (moved.maxxHome !== secondHome || moved.cwd !== secondHome) throw new Error('MAXX home was not settable');
@@ -173,7 +204,8 @@ try {
 
   console.log(
     `PASS: mock turn (${deltas.length} deltas), retry=ok, approval gate=${approval.params.tool}, ` +
-    `dangerous gate=${dangerousApproval.params.tool}, mode=locked, project + MAXX home settable`,
+    `dangerous gate=${dangerousApproval.params.tool}, mode=locked, ZIP export + typed delete, ` +
+    `project + MAXX home settable`,
   );
 } catch (error) {
   failed = true;

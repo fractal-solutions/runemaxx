@@ -18,6 +18,7 @@ import {
   type AgentConfig,
 } from './config';
 import { installHttpIdleTimeout } from './http';
+import { deleteProject, exportProjectZip, requireProject } from './projects';
 import { Channel, errorKind, errorMessage } from './protocol';
 import { createToolRegistry, type ApprovalMode, type ApprovalResponse } from './tools';
 import { sessionTitle } from './titles';
@@ -298,6 +299,39 @@ channel
     config.cwd = project.path;
     await commitConfig();
     return { ...project, ...(await workspacePayload()) };
+  })
+  .on('workspace.export', async params => {
+    const project = await requireProject(config.maxxHome, params.path ?? params.name);
+    const requested = String(params.outputPath ?? '').trim();
+    if (!requested) throw new Error('Choose where to save the ZIP.');
+    const output = path.resolve(requested);
+    if (output === project.path || insideDirectory(project.path, output)) {
+      throw new Error('Choose a destination outside the project being exported.');
+    }
+    const archive = await exportProjectZip(project);
+    await fs.writeFile(output, archive.data);
+    return {
+      ok: true,
+      name: project.name,
+      path: output,
+      bytes: archive.data.length,
+      fileCount: archive.fileCount,
+    };
+  })
+  .on('workspace.delete', async params => {
+    if ([...sessions.values()].some(session => session.running)) {
+      throw new Error('Stop the active turn before deleting a project.');
+    }
+    const project = await requireProject(config.maxxHome, params.path ?? params.name);
+    await deleteProject(project, params.confirm);
+    if (insideDirectory(project.path, config.cwd)) config.cwd = config.maxxHome;
+    await commitConfig();
+    return {
+      ok: true,
+      deleted: project.name,
+      cwd: config.cwd,
+      ...(await workspacePayload()),
+    };
   })
   .on('workspace.select', async params => {
     const target = path.resolve(String(params.path ?? ''));

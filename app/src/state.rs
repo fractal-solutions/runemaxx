@@ -1,4 +1,6 @@
-use rune::{Image, ImageCache, TextEdit, Tx};
+use std::path::PathBuf;
+
+use rune::{FileDialogOptions, Image, ImageCache, TextEdit, Tx};
 use rune_kit::diff::{DiffState, FileDiff};
 use rune_kit::shell::PaneState;
 use serde::Deserialize;
@@ -209,6 +211,8 @@ pub struct State {
     pub draft: TextEdit,
     pub api_key_edit: TextEdit,
     pub new_project_edit: TextEdit,
+    pub pending_delete: Option<ProjectInfo>,
+    pub delete_confirm_edit: TextEdit,
     pub maxx_home_edit: TextEdit,
     pub diff: Option<AppDiff>,
     pub show_settings: bool,
@@ -265,6 +269,8 @@ impl Default for State {
             draft: TextEdit::new(""),
             api_key_edit: TextEdit::new(""),
             new_project_edit: TextEdit::new(""),
+            pending_delete: None,
+            delete_confirm_edit: TextEdit::new(""),
             maxx_home_edit: TextEdit::new(""),
             diff: None,
             show_settings: false,
@@ -590,7 +596,7 @@ pub fn apply_response(
             apply_workspace(state, config);
             state.status = "Configuration updated".into();
         }
-        "workspace.list" | "workspace.create" | "workspace.select" => {
+        "workspace.list" | "workspace.create" | "workspace.select" | "workspace.delete" => {
             apply_workspace(state, result);
             state.status = match method {
                 "workspace.create" => format!(
@@ -601,8 +607,26 @@ pub fn apply_response(
                     "Working in project · {}",
                     result.get("cwd").and_then(Value::as_str).unwrap_or(&state.cwd)
                 ),
+                "workspace.delete" => {
+                    state.diff = None;
+                    format!(
+                        "Deleted project folder · {} — now working in MAXX home.",
+                        text(result, "deleted")
+                    )
+                }
                 _ => "Projects synced".into(),
             };
+        }
+        "workspace.export" => {
+            let name = text(result, "name");
+            let destination = text(result, "path");
+            let files = result.get("fileCount").and_then(Value::as_u64).unwrap_or(0);
+            let bytes = result.get("bytes").and_then(Value::as_u64).unwrap_or(0);
+            state.status = format!(
+                "Exported {} · {files} files · {:.0} KB → {destination}",
+                if name.is_empty() { "project" } else { &name },
+                bytes as f64 / 1024.0,
+            );
         }
         "session.list" => {
             if let Some(list) = result.as_array() {
@@ -838,6 +862,76 @@ pub fn create_project(state: &mut State) {
     }
 }
 
+/// Ask Rune for a native Save path, then let the agent ZIP the project to it.
+pub fn request_project_export(state: &mut State, tx: &mut Tx, path: String, name: String) {
+    let display_name = name.clone();
+    let options = FileDialogOptions {
+        title: format!("Export {name} as ZIP"),
+        directory: Some(PathBuf::from(&state.maxx_home)),
+        file_name: Some(format!("{name}.zip")),
+        ..FileDialogOptions::default()
+    }
+    .filter("ZIP archive", &["zip"]);
+    state.status = format!("Choose where to save {display_name}.zip…");
+
+    tx.save_file(options, move |state: &mut State, result, _tx| match result {
+        Ok(Some(output)) => {
+            let destination = output.to_string_lossy().into_owned();
+            state.status = format!("Exporting {display_name} to {destination}…");
+            if let Some(bridge) = bridge(state) {
+                bridge.request("workspace.export", json!({
+                    "path": path,
+                    "outputPath": destination,
+                }));
+            }
+        }
+        Ok(None) => state.status = "Export cancelled — nothing changed.".into(),
+        Err(error) => {
+            let message = format!("ZIP save dialog failed: {error}");
+            push_diagnostic(state, &message);
+            state.status = message;
+        }
+    });
+}
+
+/// Opening a delete gate is non-destructive; nothing is sent until the exact name is typed.
+pub fn request_delete_project(state: &mut State, path: String) {
+    let Some(project) = state.projects.iter().find(|p| p.path == path).cloned() else {
+        return;
+    };
+    state.pending_delete = Some(project.clone());
+    state.delete_confirm_edit = TextEdit::new("");
+    state.status = format!(
+        "Confirm deletion · type \"{}\" to delete this project folder.",
+        project.name
+    );
+}
+
+pub fn cancel_delete_project(state: &mut State) {
+    state.pending_delete = None;
+    state.delete_confirm_edit = TextEdit::new("");
+    state.status = "Deletion cancelled — nothing changed.".into();
+}
+
+pub fn confirm_delete_project(state: &mut State) {
+    let Some(project) = state.pending_delete.clone() else {
+        return;
+    };
+    if state.delete_confirm_edit.text.trim() != project.name {
+        state.status = format!("Type \"{}\" exactly to delete it.", project.name);
+        return;
+    }
+    state.pending_delete = None;
+    state.delete_confirm_edit = TextEdit::new("");
+    state.status = format!("Deleting project folder · {}…", project.name);
+    if let Some(bridge) = bridge(state) {
+        bridge.request("workspace.delete", json!({
+            "path": project.path,
+            "confirm": project.name,
+        }));
+    }
+}
+
 pub fn select_project(state: &mut State, path: String) {
     if path.is_empty() || path == state.cwd {
         return;
@@ -902,6 +996,14 @@ pub fn seed_chat(state: &mut State) {
         ChatMessage { id: "t1".into(), role: Role::Tool, text: String::new(), streaming: false, name: "repo_read_file".into(), args: json!({"path":"src/net/backoff.rs"}), result: Some(json!({"bytes":412})), diff: None, error: None },
     ];
     state.draft = TextEdit::new("Looks good, run the tests");
+}
+
+/// Headless scene for the typed project-deletion gate.
+pub fn seed_delete(state: &mut State) {
+    seed_chat(state);
+    state.pending_delete = state.projects.first().cloned();
+    state.delete_confirm_edit = TextEdit::new("dem");
+    state.status = "Confirm deletion · type \"demo\" to delete this project folder.".into();
 }
 
 pub fn seed_approval(state: &mut State) {

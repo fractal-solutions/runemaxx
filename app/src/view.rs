@@ -4,12 +4,13 @@ use rune::{
 use rune_kit::diff::DiffView;
 use rune_kit::markdown::{Markdown, MarkdownStyle};
 use rune_kit::shell::{SidebarToggle, SplitView, Toolbar};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, PaletteSeed, TextArea};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, PaletteSeed, TextArea, TextInput};
 use serde_json::Value;
 
 use crate::state::{
-    answer_approval, clear_diagnostics, close_diff, create_project, cycle_approval_mode,
-    delete_session, diagnostics_text, new_session, retry_turn, save_api_key, save_maxx_home,
+    answer_approval, cancel_delete_project, clear_diagnostics, close_diff, confirm_delete_project,
+    create_project, cycle_approval_mode, delete_session, diagnostics_text, new_session,
+    request_delete_project, request_project_export, retry_turn, save_api_key, save_maxx_home,
     select_project, select_session, send_prompt, set_approval_mode, set_model, set_provider, stop,
     tool_label, toggle_auto_approve, toggle_theme, ApprovalMode, ChatMessage, Role, SessionMeta,
     State, TurnPhase,
@@ -350,34 +351,164 @@ fn session_row(session: &SessionMeta, selected: bool, k: &Kit) -> El {
 
 fn project_panel(s: &State, k: &Kit) -> El {
     const SHOWN: usize = 5;
-    let mut list = col().key("project-list").w_full().gap(4.0);
-    for project in s.projects.iter().take(SHOWN) {
-        let path = project.path.clone();
-        let active = path == s.cwd;
-        list = list.child(
-            Button::new(if active { format!("•  {}", project.name) } else { project.name.clone() })
-                .control_size(ControlSize::Small)
-                .variant(if active { ButtonVariant::Contrast } else { ButtonVariant::Ghost })
-                .on_press(move |s: &mut State| select_project(s, path.clone()))
-                .build(k)
-                .key(format!("project-{}", project.name))
-                .w_full(),
-        );
-    }
-    if s.projects.is_empty() {
-        list = list.child(
-            text("No folders yet — create one below to start a project.")
-                .font(k.ty.small).color(soft(k)).w_full().wrap().max_lines(2),
-        );
-    } else if s.projects.len() > SHOWN {
-        list = list.child(
-            text(format!("+ {} more in MAXX home", s.projects.len() - SHOWN))
-                .font(k.ty.small).color(dim(k)).w_full(),
-        );
-    }
+    let body = if let Some(pending) = s.pending_delete.as_ref() {
+        let matches = s.delete_confirm_edit.text.trim() == pending.name;
+        col()
+            .key("delete-confirm")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .gap(7.0)
+            .child(
+                text(format!("Delete \"{}\" permanently?", pending.name))
+                    .font(k.ty.small_medium).color(danger(k)).w_full().wrap().max_lines(2),
+            )
+            .child(
+                text(format!("Type {} to confirm — this cannot be undone.", pending.name))
+                    .font(k.ty.small).color(soft(k)).w_full().min_w(0.0).wrap().max_lines(2),
+            )
+            .child(
+                row().key("delete-confirm-row").w_full().gap(6.0).items_center()
+                    .child(
+                        TextInput::new(&s.delete_confirm_edit)
+                            .label("Confirm project name")
+                            .placeholder(pending.name.clone())
+                            .invalid(!matches && !s.delete_confirm_edit.text.is_empty())
+                            .on_edit(|s: &mut State| &mut s.delete_confirm_edit)
+                            .on_submit(|s, _tx| confirm_delete_project(s))
+                            .build(k)
+                            .key("delete-confirm-input")
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .shrink(),
+                    )
+                    .child(
+                        Button::new("Cancel")
+                            .control_size(ControlSize::Small)
+                            .variant(ButtonVariant::Outline)
+                            .on_press(cancel_delete_project)
+                            .build(k)
+                            .key("cancel-delete")
+                            .w(52.0),
+                    )
+                    .child(
+                        Button::new("Delete")
+                            .control_size(ControlSize::Small)
+                            .variant(ButtonVariant::Danger)
+                            .disabled(!matches)
+                            .on_press(confirm_delete_project)
+                            .build(k)
+                            .key("confirm-delete")
+                            .w(54.0),
+                    ),
+            )
+            .child(
+                text("Only folders directly in MAXX home can be deleted.")
+                    .font(k.ty.small).color(dim(k)).w_full().wrap().max_lines(2),
+            )
+    } else {
+        let mut list = col()
+            .key("project-list")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .gap(4.0)
+            .scroll(ScrollSpec::stick_bottom());
+        for project in s.projects.iter().take(SHOWN) {
+            let select_path = project.path.clone();
+            let export_path = project.path.clone();
+            let export_name = project.name.clone();
+            let delete_path = project.path.clone();
+            let active = project.path == s.cwd;
+            list = list.child(
+                row().key(format!("project-row-{}", project.name)).w_full().min_w(0.0).gap(4.0).items_center()
+                    .child(
+                        Button::new(if active { format!("•  {}", project.name) } else { project.name.clone() })
+                            .control_size(ControlSize::Small)
+                            .variant(if active { ButtonVariant::Contrast } else { ButtonVariant::Ghost })
+                            .on_press(move |s: &mut State| select_project(s, select_path.clone()))
+                            .build(k)
+                            .key(format!("project-{}", project.name))
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .shrink(),
+                    )
+                    .child(
+                        Button::new("ZIP")
+                            .control_size(ControlSize::Mini)
+                            .variant(ButtonVariant::Outline)
+                            .help(format!("Export {} as a ZIP", project.name))
+                            .on_press_tx(move |s: &mut State, tx| {
+                                request_project_export(s, tx, export_path.clone(), export_name.clone())
+                            })
+                            .build(k)
+                            .key(format!("export-project-{}", project.name))
+                            .w(34.0),
+                    )
+                    .child(
+                        Button::new("×")
+                            .control_size(ControlSize::Mini)
+                            .variant(ButtonVariant::Ghost)
+                            .help(format!("Delete {}", project.name))
+                            .on_press(move |s: &mut State| request_delete_project(s, delete_path.clone()))
+                            .build(k)
+                            .key(format!("delete-project-{}", project.name))
+                            .w(22.0),
+                    ),
+            );
+        }
+        if s.projects.is_empty() {
+            list = list.child(
+                text("No folders yet — create one below to start a project.")
+                    .font(k.ty.small).color(soft(k)).w_full().wrap().max_lines(2),
+            );
+        } else if s.projects.len() > SHOWN {
+            list = list.child(
+                text(format!("+ {} more in MAXX home", s.projects.len() - SHOWN))
+                    .font(k.ty.small).color(dim(k)).w_full(),
+            );
+        }
+        col()
+            .key("project-body")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .gap(7.0)
+            .child(
+                text("Select a project · ZIP to export · × to delete.")
+                    .font(k.ty.small).color(dim(k)).w_full().min_w(0.0).wrap().max_lines(2),
+            )
+            .child(list)
+            .child(
+                row().key("project-create").w_full().gap(6.0)
+                    .child(
+                        TextInput::new(&s.new_project_edit)
+                            .label("New folder")
+                            .placeholder("e.g. web-app")
+                            .on_edit(|s: &mut State| &mut s.new_project_edit)
+                            .on_submit(|s, _tx| create_project(s))
+                            .build(k)
+                            .key("new-project")
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .shrink(),
+                    )
+                    .child(
+                        Button::new("Create")
+                            .control_size(ControlSize::Small)
+                            .variant(ButtonVariant::Contrast)
+                            .on_press(create_project)
+                            .build(k)
+                            .key("create-project")
+                            .w(58.0),
+                    ),
+            )
+    };
+
     col()
         .key("project-panel")
         .w_full()
+        .h(236.0)
         .gap(7.0)
         .padding(10.0)
         .radius(8.0)
@@ -389,37 +520,7 @@ fn project_panel(s: &State, k: &Kit) -> El {
                 .child(row().grow(1.0))
                 .child(text(format!("{:02}", s.projects.len())).font(k.ty.small).color(soft(k))),
         )
-        .child(
-            text("Folders in MAXX home · select one to work in it.")
-                .font(k.ty.small).color(dim(k)).w_full().min_w(0.0).wrap().max_lines(2),
-        )
-        .child(list)
-        .child(
-            row().key("project-create").w_full().gap(6.0)
-                .child(
-                    TextArea::new(&s.new_project_edit)
-                        .label("New folder")
-                        .placeholder("e.g. web-app")
-                        .plain()
-                        .width(None)
-                        .rows(1)
-                        .on_edit(|s: &mut State| &mut s.new_project_edit)
-                        .build(k)
-                        .key("new-project")
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .shrink(),
-                )
-                .child(
-                    Button::new("Create")
-                        .control_size(ControlSize::Small)
-                        .variant(ButtonVariant::Contrast)
-                        .on_press(create_project)
-                        .build(k)
-                        .key("create-project")
-                        .w(58.0),
-                ),
-        )
+        .child(body)
 }
 
 fn settings(s: &State, k: &Kit) -> El {
