@@ -782,6 +782,14 @@ fn short(value: &str, max: usize) -> String {
     out
 }
 
+fn field_count(value: &Value, key: &str) -> usize {
+    value.get(key).and_then(Value::as_array).map_or(0, Vec::len)
+}
+
+fn number_field(value: &Value, key: &str) -> u64 {
+    value.get(key).and_then(Value::as_u64).or_else(|| value.get(key).and_then(Value::as_i64).and_then(|n| u64::try_from(n).ok())).unwrap_or(0)
+}
+
 /// A one-line, human description of the call. Raw JSON never appears in the chat.
 fn tool_args_label(name: &str, args: &Value) -> String {
     match name {
@@ -795,11 +803,61 @@ fn tool_args_label(name: &str, args: &Value) -> String {
             let path = field(args, "path");
             if path.is_empty() { format!("Search “{query}”") } else { format!("Search “{query}” in {path}") }
         }
+        "repo_glob" => {
+            let path = field(args, "path");
+            if path.is_empty() { format!("Glob {}", short(&field(args, "pattern"), 120)) } else { format!("Glob {} in {}", short(&field(args, "pattern"), 120), path) }
+        }
+        "repo_grep" => {
+            let glob = field(args, "glob");
+            if glob.is_empty() { format!("Grep “{}”", short(&field(args, "pattern"), 100)) } else { format!("Grep “{}” in {}", short(&field(args, "pattern"), 100), glob) }
+        }
+        "repo_read_many" => format!("Read {} files", field_count(args, "paths")),
         "repo_write_file" => format!("Write {}", field(args, "path")),
         "repo_edit_file" => format!("Edit {}", field(args, "path")),
+        "repo_patch" => format!("Patch {} file{}", field_count(args, "edits"), if field_count(args, "edits") == 1 { "" } else { "s" }),
+        "repo_move" => format!("Move {} → {}", field(args, "from"), field(args, "to")),
+        "repo_delete" => format!("Delete {}", field(args, "path")),
         "repo_shell" => format!("Run {}", short(&field(args, "command"), 140)),
+        "task_run" => {
+            let extra = field_count(args, "args");
+            if extra == 0 { format!("Run task {}", field(args, "task")) } else { format!("Run task {} (+{extra} args)", field(args, "task")) }
+        }
+        "code_diagnostics" => {
+            let command = field(args, "command");
+            if command.is_empty() { "Run diagnostics".into() } else { format!("Diagnose: {}", short(&command, 120)) }
+        }
         "repo_git_status" => "Git status".into(),
         "repo_git_diff" => "Git diff".into(),
+        "git_log" => {
+            let branch = field(args, "branch");
+            if branch.is_empty() { "Git log".into() } else { format!("Git log {}", branch) }
+        }
+        "plan_update" => format!("Plan {}", if field(args, "action").is_empty() { "save".into() } else { field(args, "action") }),
+        "web_search" => format!("Search web “{}”", short(&field(args, "query"), 100)),
+        "web_fetch" => format!("Fetch {}", short(&field(args, "url"), 140)),
+        "db_schema" => format!("Inspect database {}", field(args, "path")),
+        "db_query" | "db_explain" => format!("{} {}", if name == "db_explain" { "Explain" } else { "Query" }, short(&field(args, "sql"), 120)),
+        "db_execute" => format!("Execute SQL on {}", field(args, "path")),
+        "db_migrate_status" => format!("Migration status for {}", field(args, "path")),
+        "browser_open" => format!("Open {}", short(&field(args, "url"), 140)),
+        "browser_snapshot" => {
+            let selector = field(args, "selector");
+            if selector.is_empty() { "Snapshot page".into() } else { format!("Snapshot {}", selector) }
+        }
+        "browser_click" => {
+            let target = field(args, "selector");
+            if target.is_empty() { format!("Click “{}”", short(&field(args, "text"), 100)) } else { format!("Click {}", target) }
+        }
+        "browser_type" => format!("Type into {}", field(args, "selector")),
+        "browser_screenshot" => format!("Screenshot {}", field(args, "path")),
+        "browser_console" | "browser_network" => if name == "browser_console" { "Browser console".into() } else { "Browser network".into() },
+        "browser_assert" => "Assert page state".into(),
+        "browser_close" => "Close browser".into(),
+        "verify_change" => {
+            let task = field(args, "task");
+            if task.is_empty() { "Verify changes".into() } else { format!("Verify changes + task {task}") }
+        }
+        "checkpoint" => format!("Checkpoint {}", if field(args, "action").is_empty() { "save".into() } else { field(args, "action") }),
         _ => tool_label(name),
     }
 }
@@ -821,11 +879,45 @@ fn tool_result_label(name: &str, result: Option<&Value>) -> String {
             let count = result.get("count").and_then(Value::as_u64).unwrap_or(0);
             format!("{count} match{} for “{}”", if count == 1 { "" } else { "es" }, field(result, "query"))
         }
+        "repo_glob" => format!("{} file{} matched {}", number_field(result, "count"), if number_field(result, "count") == 1 { "" } else { "s" }, field(result, "pattern")),
+        "repo_grep" => format!("{} match{} for “{}”", number_field(result, "count"), if number_field(result, "count") == 1 { "" } else { "es" }, short(&field(result, "pattern"), 100)),
+        "repo_read_many" => format!("Read {} file{} ({} bytes)", number_field(result, "count"), if number_field(result, "count") == 1 { "" } else { "s" }, number_field(result, "bytes")),
+        "repo_patch" => format!("Patched {} file{}", number_field(result, "count"), if number_field(result, "count") == 1 { "" } else { "s" }),
+        "repo_move" => format!("Moved {} → {}", field(result, "from"), field(result, "to")),
+        "repo_delete" => format!("Deleted {}", field(result, "deleted")),
         "repo_write_file" | "repo_edit_file" => format!("Saved {}", field(result, "path")),
-        "repo_shell" | "repo_git_status" | "repo_git_diff" => {
+        "repo_shell" | "repo_git_status" | "repo_git_diff" | "git_log" => {
             let output = field(result, "output");
             if output.trim().is_empty() { "No output".into() } else { short(&output.lines().take(3).collect::<Vec<_>>().join("\n"), 180) }
         }
+        "task_run" => format!("Task {} exited {}", field(result, "task"), number_field(result, "exitCode")),
+        "code_diagnostics" => {
+            let errors = number_field(result, "errors");
+            let warnings = number_field(result, "warnings");
+            format!("Diagnostics: {errors} error{}, {warnings} warning{}", if errors == 1 { "" } else { "s" }, if warnings == 1 { "" } else { "s" })
+        }
+        "plan_update" => format!("Plan saved at {}", field(result, "path")),
+        "web_search" => format!("{} result{} via {}", number_field(result, "count"), if number_field(result, "count") == 1 { "" } else { "s" }, field(result, "engine")),
+        "web_fetch" => {
+            let title = field(result, "title");
+            if title.is_empty() { format!("Fetched {}", short(&field(result, "url"), 140)) } else { format!("Fetched “{}”", short(&title, 140)) }
+        }
+        "db_schema" => format!("{} table{} in {}", field_count(result, "tables"), if field_count(result, "tables") == 1 { "" } else { "s" }, field(result, "path")),
+        "db_query" => format!("{} row{} returned in {} ms", number_field(result, "count"), if number_field(result, "count") == 1 { "" } else { "s" }, number_field(result, "durationMs")),
+        "db_explain" => format!("{} plan step{}", field_count(result, "plan"), if field_count(result, "plan") == 1 { "" } else { "s" }),
+        "db_execute" => format!("{} row{} changed in {}", number_field(result, "changes"), if field(result, "changes") == "1" { "" } else { "s" }, field(result, "path")),
+        "db_migrate_status" => format!("{} pending migration{}", field_count(result, "pending"), if field_count(result, "pending") == 1 { "" } else { "s" }),
+        "browser_open" => format!("Opened {}", short(&field(result, "url"), 140)),
+        "browser_snapshot" => format!("Snapshot: {} interactive element{}", field_count(result, "elements"), if field_count(result, "elements") == 1 { "" } else { "s" }),
+        "browser_click" => format!("Clicked {}", short(&field(&result.get("clicked").cloned().unwrap_or_default(), "text"), 140)),
+        "browser_type" => format!("Typed {} characters", number_field(&result.get("typed").cloned().unwrap_or_default(), "length")),
+        "browser_screenshot" => format!("Screenshot saved to {}", field(result, "path")),
+        "browser_console" => format!("{} console entries", number_field(result, "count")),
+        "browser_network" => format!("{} network requests", number_field(result, "count")),
+        "browser_assert" => format!("Assertion {}", if result.get("pass").and_then(Value::as_bool).unwrap_or(false) { "passed" } else { "failed" }),
+        "browser_close" => "Browser closed".into(),
+        "verify_change" => short(&field(result, "verdict"), 180),
+        "checkpoint" => format!("Checkpoint {} saved ({} message{})", field(result, "name"), number_field(result, "messages"), if number_field(result, "messages") == 1 { "" } else { "s" }),
         // Unknown tools still get a sentence, never a blob of JSON in the chat.
         _ => "Completed".into(),
     }

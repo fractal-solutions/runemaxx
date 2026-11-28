@@ -75,17 +75,38 @@ const registry = createToolRegistry({
     const response = await channel.request<ApprovalResponse>('approval.request', request as any);
     return response ?? { approved: false, always: false };
   },
+  snapshotSession: sessionId => {
+    const session = sessions.get(sessionId);
+    return {
+      llmMessages: structuredClone(session?.llmMessages ?? []),
+      display: structuredClone(session?.display ?? []),
+    };
+  },
+  restoreSession: (sessionId, payload) => {
+    const session = sessions.get(sessionId);
+    if (!session) throw new Error(`Unknown session: ${sessionId}`);
+    session.llmMessages = structuredClone(payload.llmMessages ?? []);
+    session.display = structuredClone(payload.display ?? []);
+    // Replay indices no longer describe this transcript; require a fresh turn before Retry.
+    lastTurns.delete(session.id);
+    session.updatedAt = Date.now();
+    channel.event('session.restored', { sessionId: session.id });
+    channel.event('session.updated', sessionMeta(session));
+  },
 });
 
 function systemPrompt(): string {
   return [
     'You are runemaxx, a coding agent embedded in a native Rune desktop app. Your agentic framework is qflow.',
     `MAXX home: ${config.maxxHome}. Active project: ${config.cwd}. All paths must be relative to the active project.`,
-    'Use tools to inspect the codebase before answering. Prefer read_file, list_dir and search over guessing.',
-    'For code changes use edit_file (exact replacement) or write_file; the user controls approval per session.',
-    'Shell is powerful: destructive commands such as rm -rf, git clean -fdx or force push always ask, even in Auto mode.',
-    'Use shell for builds/tests/git commands. Be concise and report what changed and how you verified it.',
-    'When the task is complete, answer with a short summary; do not call a tool in your final message.',
+    'Repository tools: use repo_glob / repo_grep / repo_read_file / repo_read_many to inspect before editing. Use repo_patch for several exact edits at once, repo_move to rename, repo_delete to remove. Writes and moves ask according to the session mode; deletion always asks.',
+    'Verification: run code_diagnostics or task_run for project scripts, repo_shell or git_log for commands/history, and plan_update to keep a short plan. Use verify_change after edits to check diff, status and project checks.',
+    'Web: web_search is keyless and falls back from DuckDuckGo HTML to DDG Lite, Mojeek and Wikipedia. Report which source answered and never invent links. web_fetch retrieves a public page as readable text and asks for approval in Ask mode.',
+    'Databases: SQLite only. db_schema lists structure; db_query and db_explain are read-only; db_migrate_status compares migration files; db_execute writes with approval. Always use SQL parameters for values.',
+    'Browser/UI testing: browser_open, browser_snapshot, browser_click, browser_type, browser_assert, browser_screenshot, browser_console and browser_network drive a local Chrome/Edge over CDP. Use browser_close when finished.',
+    'checkpoint saves or restores a named session snapshot; offer it before risky work.',
+    'Destructive commands such as rm -rf, git clean -fdx, force push and unscoped SQL deletes always ask, even in Auto mode.',
+    'Be concise: report what changed, what you verified, and any remaining risk. When the task is complete, answer with a short summary and no tool call.',
   ].join('\n');
 }
 

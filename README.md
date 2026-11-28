@@ -18,6 +18,7 @@ Maxx pairs a Bun/qflow agent core with a fast Rune GPU interface. It can inspect
 - **Project workspaces** under one MAXX folder; switch, ZIP-export, and typed-confirm delete from the sidebar.
 - **Session titles** generated from your first request, so the sidebar stays scannable.
 - **Per-session approval modes** — Ask, Auto, and Locked — with destructive commands always gated.
+- **36 qflow tools** for repository work, keyless web search, SQLite, browser/UI testing, verification, and checkpoints.
 - **Built-in diff viewer** for file writes and edits.
 - **Provider switching** from the app; API keys stay local and are never shown back in the UI.
 - **Clear turn states** — READY, RUNNING, RETRYING, WAITING, STOPPED — with honest retry behavior.
@@ -122,13 +123,27 @@ Agent stderr and protocol errors appear in the in-app **Diagnostics** card with 
 
 ## Tools
 
-| Tool | What it does | Approval |
-| --- | --- | --- |
-| `repo_read_file`, `repo_list_dir`, `repo_search` | Inspect the active project | Automatic |
-| `repo_write_file`, `repo_edit_file` | Create or change files | Prompt; diff opens in the inspector |
-| `repo_shell`, `repo_git_status`, `repo_git_diff` | Run commands and inspect git state | Prompt; destructive commands always prompt |
+Maxx exposes 36 tools through one qflow `ToolRegistry`. The same tool contracts produce the LLM schemas, the approval rules, and the clickable summaries in the chat.
 
-Wire names use underscores for OpenAI/DeepSeek-compatible tool validation. The UI renders them with dots.
+| Group | Tools | Approval |
+| --- | --- | --- |
+| Inspect | `repo_read_file`, `repo_list_dir`, `repo_search`, `repo_glob`, `repo_grep`, `repo_read_many` | Automatic |
+| Change | `repo_write_file`, `repo_edit_file`, `repo_patch`, `repo_move`, `repo_delete` | Prompt; `repo_delete` always prompts; writes open the diff inspector |
+| Run & verify | `repo_shell`, `task_run`, `code_diagnostics`, `repo_git_status`, `repo_git_diff`, `git_log`, `verify_change` | Prompt for execution; destructive commands always prompt |
+| Plan | `plan_update`, `checkpoint` | Automatic; checkpoints live under `~/.runemaxx` |
+| Web | `web_search`, `web_fetch` | Search is keyless; fetch prompts in Ask mode |
+| SQLite | `db_schema`, `db_query`, `db_explain`, `db_execute`, `db_migrate_status` | Reads are automatic; writes prompt and destructive SQL always prompts |
+| Browser/UI | `browser_open`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_assert`, `browser_screenshot`, `browser_console`, `browser_network`, `browser_close` | Local Chrome/Edge automation; screenshots save under the project |
+
+`web_search` needs no account or API key. It tries DuckDuckGo HTML first, then DuckDuckGo Lite, Mojeek, and Wikipedia, and reports which source answered. It never invents links. `web_fetch` pulls a public page as readable text and stays behind an approval gate.
+
+Database tools work on SQLite files inside the active project. `db_query`, `db_explain`, `db_schema`, and `db_migrate_status` are read-only; `db_execute` uses positional parameters and asks before changing data. Unscoped `DELETE`/`UPDATE`, `DROP`, and similar SQL always prompt.
+
+Browser tools drive an installed Chrome or Edge over the DevTools protocol. Maxx launches a private headless profile, so it does not touch your normal browser session. Set `MAXX_BROWSER` (or `CHROME_PATH`) if your browser is in a nonstandard place, `MAXX_CDP_PORT` to choose a debugging port, or `MAXX_CDP_URL` to attach to an already running browser.
+
+`verify_change` bundles the practical post-edit checks: diff check, git status, project typecheck/lint scripts, and an optional task. `checkpoint` can save, list, load, and restore a named snapshot of a session plus its git state, so risky work has a clean rewind point.
+
+Wire names use underscores for OpenAI/DeepSeek-compatible tool validation. The UI renders them with dots and short human summaries; raw tool JSON never appears in the conversation.
 
 ## Configuration reference
 
@@ -147,6 +162,9 @@ Values set in `.env` provide startup defaults; values changed in **Controls** pe
 | `QFLOW_MAX_STEPS` | `40` | Maximum agent steps per turn. |
 | `QFLOW_HTTP_IDLE_TIMEOUT_MS` | `1800000` | Socket idle deadline in milliseconds; `0` disables it. |
 | `QFLOW_LLM_ATTEMPTS` | `3` | Attempts for a stalled or connection-failed LLM call. |
+| `MAXX_BROWSER`, `CHROME_PATH` | auto-detected | Chrome/Edge executable for browser/UI tools. |
+| `MAXX_CDP_PORT` | `9300` + process offset | Debugging port for the private headless browser. |
+| `MAXX_CDP_URL` | unset | Attach to an existing Chrome/Edge DevTools endpoint instead of launching one. |
 | `RUNEMAX_THEME` | saved theme, else dark | Force `light` or `dark` at startup. |
 
 ## Development
@@ -192,7 +210,8 @@ The UI and agent are separate processes, so either can be tested independently. 
 ## Layout
 
 ```text
-agent/       agent core, protocol, tools, config, selftest
+agent/       agent core, protocol, config, selftest
+agent/tools/ qflow tool families: repo, web, database, browser, extras
 app/src/     Rune UI: bridge, protocol, state, view, main
 app/assets/  Maxx icon used in-app and as the window icon
 app/scripts/ headless interaction scripts

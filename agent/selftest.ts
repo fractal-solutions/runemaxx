@@ -1,10 +1,12 @@
 /** End-to-end protocol smoke test for the runemaxx agent (mock provider, no API key). */
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
+import { mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Database } from 'bun:sqlite';
 import { sessionTitle } from './titles';
+import { createToolRegistry } from './tools';
 
 const root = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
 const tempHome = mkdtempSync(join(tmpdir(), 'runemaxx-selftest-'));
@@ -116,10 +118,87 @@ try {
   }
 
   const init = await request('initialize');
-  if (!init.tools.some((t: any) => t.name === 'repo_read_file')) throw new Error('repo_read_file tool missing');
+  const expectedTools = [
+    'repo_read_file', 'repo_list_dir', 'repo_search', 'repo_glob', 'repo_grep', 'repo_read_many',
+    'repo_write_file', 'repo_edit_file', 'repo_patch', 'repo_move', 'repo_delete', 'repo_shell',
+    'task_run', 'code_diagnostics', 'repo_git_status', 'repo_git_diff', 'git_log', 'plan_update',
+    'web_search', 'web_fetch', 'db_schema', 'db_query', 'db_explain', 'db_execute', 'db_migrate_status',
+    'browser_open', 'browser_snapshot', 'browser_click', 'browser_type', 'browser_screenshot',
+    'browser_console', 'browser_network', 'browser_assert', 'browser_close', 'verify_change', 'checkpoint',
+  ];
+  const offered = new Set(init.tools.map((tool: any) => tool.name));
+  for (const name of expectedTools) {
+    if (!offered.has(name)) throw new Error(`qflow tool missing from initialize: ${name}`);
+  }
   if (init.config.maxxHome !== maxxHome) throw new Error('RUNEMAX_HOME was not applied');
   const firstWorkspace = await request('workspace.list');
   if (!Array.isArray(firstWorkspace.projects)) throw new Error('workspace.list has no projects');
+
+  // Offline checks for the expanded qflow tool families (no provider, no network).
+  const directConfig: any = {
+    provider: 'mock', model: 'mock', apiKey: '', baseUrl: '', cwd: root, maxxHome: tempHome,
+    autoApprove: true, maxSteps: 40, maxLlmAttempts: 1, httpIdleTimeoutMs: 1000, mock: true,
+  };
+  const directApprovals: any[] = [];
+  let directApprove = false;
+  let directMode: 'ask' | 'auto' | 'locked' = 'auto';
+  const directRegistry = createToolRegistry({
+    config: () => directConfig,
+    policy: () => ({ mode: directMode, allowed: new Set<string>() }),
+    requestApproval: async request => {
+      directApprovals.push(request);
+      return { approved: directApprove, always: false };
+    },
+    notify: () => {},
+    snapshotSession: () => ({ llmMessages: [], display: [] }),
+    restoreSession: () => {},
+  });
+  const globbed = await directRegistry.execute('repo_glob', { pattern: 'agent/*.ts', limit: 100 });
+  if (!globbed.result?.files?.some((file: string) => file === 'agent/tools.ts')) throw new Error('repo_glob missed agent/tools.ts');
+  const grepped = await directRegistry.execute('repo_grep', { pattern: 'ToolSpec', glob: 'agent/*.ts', limit: 20 });
+  if (!grepped.result?.count) throw new Error('repo_grep found no matches');
+  const many = await directRegistry.execute('repo_read_many', { paths: ['package.json', 'README.md'] });
+  if (many.result?.files?.length !== 2) throw new Error('repo_read_many did not read both files');
+  await expectReject(directRegistry.execute('db_query', { path: 'missing.db', sql: 'DELETE FROM things' }), /read-only/);
+
+  directConfig.cwd = tempHome;
+  writeFileSync(join(tempHome, 'patch.txt'), 'hello\n', 'utf8');
+  const patch = await directRegistry.execute('repo_patch', {
+    edits: [{ path: 'patch.txt', old_text: 'hello', new_text: 'hi' }],
+    dry_run: true,
+  });
+  if (!patch.result?.dryRun || !patch.result.changes?.[0]?.after?.includes('hi')) throw new Error('repo_patch dry run failed');
+  if (readFileSync(join(tempHome, 'patch.txt'), 'utf8') !== 'hello\n') throw new Error('repo_patch dry run wrote to disk');
+
+  await expectReject(directRegistry.execute('repo_delete', { path: '.' }), /workspace root/);
+  await expectReject(directRegistry.execute('repo_delete', { path: 'patch.txt' }), /User denied repo_delete/);
+  const deleteApproval = directApprovals.find(item => item.tool === 'repo_delete');
+  if (!deleteApproval?.dangerous) throw new Error('repo_delete was not marked dangerous');
+  if (!existsSync(join(tempHome, 'patch.txt'))) throw new Error('denied repo_delete still deleted the file');
+
+  const dbFile = join(tempHome, 'smoke.db');
+  const setupDb = new Database(dbFile);
+  setupDb.exec('CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL)');
+  setupDb.close();
+  await mkdir(join(tempHome, 'migrations'));
+  writeFileSync(join(tempHome, 'migrations', '001_init.sql'), 'CREATE TABLE items (id INTEGER PRIMARY KEY);\n', 'utf8');
+  const schema = await directRegistry.execute('db_schema', { path: 'smoke.db' });
+  if (!schema.result?.tables?.some((table: any) => table.name === 'items')) throw new Error('db_schema missed items table');
+  const queried = await directRegistry.execute('db_query', { path: 'smoke.db', sql: 'SELECT * FROM items' });
+  if (queried.result?.count !== 0) throw new Error('db_query returned unexpected rows');
+  const explained = await directRegistry.execute('db_explain', { path: 'smoke.db', sql: 'SELECT * FROM items' });
+  if (!explained.result?.plan?.length) throw new Error('db_explain returned no plan');
+  directApprove = true;
+  directMode = 'locked';
+  const inserted = await directRegistry.execute('db_execute', {
+    path: 'smoke.db', sql: 'INSERT INTO items (name) VALUES (?)', params: ['Maxx'],
+  });
+  if (inserted.result?.changes !== 1) throw new Error('db_execute did not insert a row');
+  if (!directApprovals.some(item => item.tool === 'db_execute')) throw new Error('db_execute skipped approval');
+  const migrated = await directRegistry.execute('db_migrate_status', { path: 'smoke.db', dir: 'migrations' });
+  if (migrated.result?.pending?.length !== 1) throw new Error('db_migrate_status did not report the pending migration');
+  directApprove = false;
+  directMode = 'auto';
 
   const session = await request('session.new');
   await request('prompt', { sessionId: session.id, text: 'Inspect package.json and report back.' });
@@ -203,9 +282,9 @@ try {
   if (emptyList.projects.length !== 0) throw new Error('new MAXX home was not empty');
 
   console.log(
-    `PASS: mock turn (${deltas.length} deltas), retry=ok, approval gate=${approval.params.tool}, ` +
-    `dangerous gate=${dangerousApproval.params.tool}, mode=locked, ZIP export + typed delete, ` +
-    `project + MAXX home settable`,
+    `PASS: ${expectedTools.length} qflow tools, mock turn (${deltas.length} deltas), retry=ok, ` +
+    `approval gate=${approval.params.tool}, dangerous gate=${dangerousApproval.params.tool}, mode=locked, ` +
+    `SQLite tools, ZIP export + typed delete, project + MAXX home settable`,
   );
 } catch (error) {
   failed = true;
