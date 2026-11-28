@@ -102,6 +102,7 @@ pub struct ProviderInfo {
 pub struct Approval {
     pub wire_id: u64,
     pub id: String,
+    pub session_id: String,
     pub tool: String,
     pub reason: String,
     pub preview: String,
@@ -122,6 +123,7 @@ pub struct State {
     pub busy: bool,
     pub status: String,
     pub diagnostics: Vec<String>,
+    pub pending_session_get: Option<String>,
     pub draft: TextEdit,
     pub api_key_edit: TextEdit,
     pub diff: Option<AppDiff>,
@@ -148,8 +150,9 @@ impl Default for State {
             messages: Vec::new(),
             approvals: Vec::new(),
             busy: false,
-            status: "Connecting to qflow agent…".into(),
+            status: "Connecting to runemaxx agent…".into(),
             diagnostics: Vec::new(),
+            pending_session_get: None,
             draft: TextEdit::new(""),
             api_key_edit: TextEdit::new(""),
             diff: None,
@@ -203,6 +206,42 @@ fn upsert_session(sessions: &mut Vec<SessionMeta>, value: &Value) {
     }
 }
 
+fn patch_session(state: &mut State, id: &str, running: Option<bool>, preview: Option<&str>) {
+    if id.is_empty() {
+        return;
+    }
+    if let Some(session) = state.sessions.iter_mut().find(|s| s.id == id) {
+        if let Some(running) = running {
+            session.running = running;
+        }
+        if let Some(preview) = preview {
+            session.preview = preview.to_owned();
+        }
+    }
+}
+
+fn relevant_event(state: &State, params: &Value) -> bool {
+    params.get("sessionId")
+        .and_then(Value::as_str)
+        .map_or(true, |id| id.is_empty() || id == state.selected)
+}
+
+fn request_session(state: &mut State, id: &str) {
+    if id.is_empty() {
+        return;
+    }
+    state.pending_session_get = Some(id.to_owned());
+    if let Some(bridge) = bridge(state) {
+        bridge.request("session.get", json!({ "id": id }));
+    }
+}
+
+fn sync_busy(state: &mut State) {
+    state.busy = state.sessions.iter()
+        .find(|session| session.id == state.selected)
+        .map_or(state.busy, |session| session.running);
+}
+
 fn apply_config(state: &mut State, value: &Value) {
     if let Some(provider) = value.get("provider").and_then(Value::as_str) {
         state.provider = provider.to_owned();
@@ -248,41 +287,50 @@ fn message_from_value(value: &Value) -> Option<ChatMessage> {
 pub fn apply_event(state: &mut State, method: &str, params: &Value) {
     match method {
         "config.changed" => apply_config(state, params),
-        "session.added" | "session.updated" => upsert_session(&mut state.sessions, params),
-        "turn.start" => {
+        "session.added" | "session.updated" => {
+            let selected = state.selected.clone();
+            upsert_session(&mut state.sessions, params);
+            if selected.is_empty() {
+                state.selected = state.sessions.first().map(|s| s.id.clone()).unwrap_or_default();
+            }
+            sync_busy(state);
+        }
+        "turn.start" if relevant_event(state, params) => {
+            let session_id = text(params, "sessionId");
+            patch_session(state, &session_id, Some(true), Some("working…"));
             state.busy = true;
-            state.status = "qflow is working…".into();
+            state.status = "runemaxx is working…".into();
             if state.selected.is_empty() {
-                state.selected = text(params, "sessionId");
+                state.selected = session_id;
             }
         }
-        "assistant.start" => {
+        "assistant.start" if relevant_event(state, params) => {
             let id = text(params, "id");
             let mut message = ChatMessage::new(id, Role::Assistant);
             message.streaming = true;
             state.messages.push(message);
         }
-        "assistant.delta" => {
+        "assistant.delta" if relevant_event(state, params) => {
             let id = text(params, "id");
             let delta = text(params, "delta");
             if let Some(message) = state.messages.iter_mut().rev().find(|m| m.id == id && m.role == Role::Assistant) {
                 message.text.push_str(&delta);
             }
         }
-        "assistant.end" => {
+        "assistant.end" if relevant_event(state, params) => {
             let id = text(params, "id");
             if let Some(message) = state.messages.iter_mut().rev().find(|m| m.id == id && m.role == Role::Assistant) {
                 message.text = text(params, "text");
                 message.streaming = false;
             }
         }
-        "tool.start" => {
+        "tool.start" if relevant_event(state, params) => {
             let mut message = ChatMessage::new(text(params, "id"), Role::Tool);
             message.name = text(params, "name");
             message.args = params.get("args").cloned().unwrap_or(Value::Null);
             state.messages.push(message);
         }
-        "tool.end" => {
+        "tool.end" if relevant_event(state, params) => {
             let id = text(params, "id");
             let diff = params.get("diff").and_then(Value::as_object).map(|d| DiffPayload {
                 path: text(&Value::Object(d.clone()), "path"),
@@ -302,20 +350,21 @@ pub fn apply_event(state: &mut State, method: &str, params: &Value) {
                 state.status = format!("Changed {}", payload.path);
             }
         }
-        "turn.end" => {
+        "turn.end" if relevant_event(state, params) => {
+            let session_id = text(params, "sessionId");
+            let ok = bool_value(params, "ok");
             state.busy = false;
-            state.status = if bool_value(params, "ok") {
+            state.status = if ok {
                 "Done".into()
             } else {
                 let error = text(params, "error");
                 push_diagnostic(state, format!("Turn failed: {error}"));
                 format!("Error: {error}")
             };
-            upsert_session(&mut state.sessions, &json!({
-                "id": text(params, "sessionId"),
-                "title": state.selected.clone(),
-                "running": false,
-            }));
+            patch_session(state, &session_id, Some(false), Some(if ok { "Done" } else { "Failed" }));
+            if let Some(session) = state.sessions.iter_mut().find(|s| s.id == session_id) {
+                session.running = false;
+            }
         }
         _ => {}
     }
@@ -323,12 +372,13 @@ pub fn apply_event(state: &mut State, method: &str, params: &Value) {
 
 /// Apply an agent → UI request (currently only approval gates).
 pub fn apply_server_request(state: &mut State, wire_id: u64, method: &str, params: &Value) {
-    if method != "approval.request" {
+    if method != "approval.request" || !relevant_event(state, params) {
         return;
     }
     state.approvals.push(Approval {
         wire_id,
         id: text(params, "id"),
+        session_id: text(params, "sessionId"),
         tool: text(params, "tool"),
         reason: text(params, "reason"),
         preview: text(params, "preview"),
@@ -361,7 +411,7 @@ pub fn apply_response(
             if let Some(config) = result.get("config") {
                 apply_config(state, config);
             }
-            state.status = "Ready · qflow agent connected".into();
+            state.status = "Ready · runemaxx agent connected".into();
         }
         "config.set" => {
             if let Some(config) = result.get("config") {
@@ -377,23 +427,34 @@ pub fn apply_response(
                 if state.selected.is_empty() {
                     state.selected = state.sessions.first().map(|s| s.id.clone()).unwrap_or_default();
                 }
-                if !state.selected.is_empty() {
-                    if let Some(bridge) = state.bridge.clone() {
-                        bridge.request("session.get", json!({ "id": state.selected }));
-                    }
-                }
+                let selected = state.selected.clone();
+                request_session(state, &selected);
             }
         }
         "session.get" => {
+            let requested = state.pending_session_get.take();
+            let selected = state.selected.clone();
+            if requested.as_deref().unwrap_or("") != selected && requested.is_some() {
+                return;
+            }
             if let Some(messages) = result.get("messages").and_then(Value::as_array) {
                 state.messages = messages.iter().filter_map(message_from_value).collect();
+                state.diff = None;
             }
         }
-        "session.new" => upsert_session(&mut state.sessions, result),
+        "session.new" => {
+            upsert_session(&mut state.sessions, result);
+            let id = result.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
+            state.selected = id.clone();
+            state.messages.clear();
+            state.diff = None;
+            request_session(state, &id);
+            state.status = "New session ready".into();
+        }
         "session.updated" => upsert_session(&mut state.sessions, result),
         "prompt" => {
             state.busy = true;
-            state.status = "qflow is working…".into();
+            state.status = "runemaxx is working…".into();
         }
         "cancel" => state.status = "Stopped".into(),
         _ => {}
@@ -418,7 +479,7 @@ pub fn send_prompt(state: &mut State, _tx: &mut Tx) {
     });
     state.draft = TextEdit::new("");
     state.busy = true;
-    state.status = "qflow is working…".into();
+    state.status = "runemaxx is working…".into();
     if let Some(bridge) = bridge(state) {
         bridge.request("prompt", json!({ "sessionId": session_id, "text": body }));
     }
@@ -437,9 +498,7 @@ pub fn select_session(state: &mut State, id: String) {
     state.selected = id.clone();
     state.messages.clear();
     state.diff = None;
-    if let Some(bridge) = bridge(state) {
-        bridge.request("session.get", json!({ "id": id }));
-    }
+    request_session(state, &id);
 }
 
 pub fn delete_session(state: &mut State, id: String) {
@@ -450,6 +509,9 @@ pub fn delete_session(state: &mut State, id: String) {
     if state.selected == id {
         state.selected = state.sessions.first().map(|s| s.id.clone()).unwrap_or_default();
         state.messages.clear();
+        state.diff = None;
+        let selected = state.selected.clone();
+        request_session(state, &selected);
     }
 }
 
@@ -467,7 +529,6 @@ pub fn answer_approval(state: &mut State, index: usize, approved: bool, always: 
         }
         state.approvals.remove(index);
         state.status = if approved { "Approved".into() } else { "Denied".into() };
-        state.busy = false;
     }
 }
 
@@ -540,6 +601,7 @@ pub fn seed_approval(state: &mut State) {
     state.approvals.push(Approval {
         wire_id: 1,
         id: "approval-1".into(),
+        session_id: "demo-1".into(),
         tool: "repo_edit_file".into(),
         reason: "Edit src/net/backoff.rs".into(),
         preview: "replace 86 chars with 164".into(),

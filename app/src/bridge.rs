@@ -52,11 +52,11 @@ impl Bridge {
         std::thread::spawn(move || {
             let reader = BufReader::new(stderr);
             for line in reader.lines().map_while(Result::ok) {
-                eprintln!("[qflow-agent] {line}");
+                eprintln!("[runemaxx] {line}");
                 let lower = line.to_lowercase();
                 if lower.contains("error") || lower.contains("fail") || lower.contains("panic") || lower.contains("warn") {
                     stderr_handle.update_if(move |state, _tx| {
-                        push_diagnostic(state, format!("[agent] {line}"));
+                        push_diagnostic(state, format!("[runemaxx] {line}"));
                         true
                     });
                 }
@@ -103,7 +103,7 @@ impl Bridge {
                 }
             }
             handle.update_if(|state, _tx| {
-                state.status = "qflow agent exited".into();
+                state.status = "runemaxx agent exited".into();
                 state.busy = false;
                 true
             });

@@ -1,5 +1,5 @@
 /**
- * Wire protocol between the Rune UI and the qflow agent.
+ * Wire protocol between the Rune UI and the runemaxx agent.
  *
  * One JSON object per line on stdin/stdout. Three shapes:
  *   { t: "req", id, method, params }   request (expects a "res")

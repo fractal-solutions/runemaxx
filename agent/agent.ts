@@ -171,7 +171,7 @@ export class CodingAgentNode extends AsyncNode {
         emit('tool.start', { sessionId: session.id, id, name, args });
 
         try {
-          const outcome = await registry.execute(name, args, {
+          const outcome = await registry.execute(name, { ...args, sessionId: session.id }, {
             signal,
             shared: { sessionId: session.id },
           });

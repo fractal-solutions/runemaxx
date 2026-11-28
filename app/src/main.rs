@@ -17,7 +17,7 @@ fn spec() -> AppSpec<State> {
             ("approval", seed_approval as fn(&mut State)),
             ("diff", seed_diff as fn(&mut State)),
         ],
-        ..AppSpec::new("qflow · Rune Coder", (1180.0, 760.0), State::default, view::view)
+        ..AppSpec::new("runemaxx · Agentic Studio", (1180.0, 760.0), State::default, view::view)
     }
 }
 

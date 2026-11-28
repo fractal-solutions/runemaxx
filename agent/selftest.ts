@@ -1,4 +1,4 @@
-/** End-to-end protocol smoke test for the qflow agent (mock provider, no API key). */
+/** End-to-end protocol smoke test for the runemaxx agent (mock provider, no API key). */
 import { spawn } from 'node:child_process';
 import { rm } from 'node:fs/promises';
 

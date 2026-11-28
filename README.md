@@ -1,6 +1,6 @@
-# qflow · Rune Coder
+# runemaxx · Agentic Studio
 
-A Copilot-style coding agent desktop app: **qflow** is the agentic core (Bun/TypeScript), **Rune** is the native GPU-rendered UI (Rust). The two processes talk over a small bidirectional NDJSON channel on stdin/stdout, so either side can be tested independently.
+A Copilot-style coding agent desktop app: **runemaxx** is the agentic core (Bun/TypeScript, built on qflow), **Rune** is the native GPU-rendered UI (Rust). The two processes talk over a small bidirectional NDJSON channel on stdin/stdout, so either side can be tested independently.
 
 This is v1: streaming chat, sessions sidebar, file/search/git/shell tools, approval gates with an "always allow" option, and a real split/unified diff inspector.
 
@@ -10,7 +10,7 @@ This is v1: streaming chat, sessions sidebar, file/search/git/shell tools, appro
 │  sessions │ chat + tool cards + approval │ diff inspector│
 │       NDJSON over stdio (bridge.rs)                     │
 ├─────────────────────────────────────────────────────────┤
-│ qflow agent (Bun/TS)                                    │
+│ runemaxx agent (Bun/TS, qflow)                          │
 │  AsyncFlow → CodingAgentNode → LLMNode                  │
 │  ToolRegistry / ToolSpec → read, list, search, write,   │
 │  edit, shell, git_status, git_diff                      │
@@ -19,9 +19,9 @@ This is v1: streaming chat, sessions sidebar, file/search/git/shell tools, appro
 
 ## Why this shape
 
-- qflow is Bun-only and ESM-only; Rune is a native Rust renderer. A JSON-line protocol keeps each side in its native runtime with no FFI.
+- runemaxx's agent core is Bun-only and ESM-only; Rune is a native Rust renderer. A JSON-line protocol keeps each side in its native runtime with no FFI.
 - The agent uses qflow's `AsyncFlow`, `AsyncNode`, `LLMNode`, `ToolSpec` and `ToolRegistry`. Native tool calls (rather than `AgentEngine`'s JSON-in-a-prompt loop) keep assistant text streamable and work across OpenAI-compatible, DeepSeek, Anthropic and Ollama adapters.
-- Rune's `rune-kit` shell, markdown, buttons and diff components provide the UI; the OpenCode theme gives it a familiar visual language with different, spring-animated interactions.
+- The UI uses Rune's GPU visuals — gradients, glass panels, luminous ambient layers, spring transitions — plus `rune-kit`'s markdown and diff components.
 
 ## Requirements
 
@@ -72,7 +72,7 @@ Errors and agent stderr appear in an in-app **Diagnostics** panel with **Copy al
 ```powershell
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 cargo build --manifest-path app/Cargo.toml
-$bin = 'target\debug\qflow-runecoder.exe'
+$bin = 'target\debug\runemaxx.exe'
 
 & $bin --list-scenes
 & $bin --scene chat --snap target/chat.png --size 1180x760 --settle
@@ -124,7 +124,7 @@ Paths are confined to `QFLOW_CWD`. "Always" adds the tool to an in-process allow
 ## Layout
 
 ```
-agent/       qflow agent core, protocol, tools, mock adapter, selftest
+agent/       runemaxx agent core, protocol, tools, mock adapter, selftest
 app/src/     Rune UI: bridge.rs, protocol.rs, state.rs, view.rs, main.rs
 app/scripts/ headless interaction scripts
 vendor/rune/ pinned Rune source for API reference (not a build dependency)

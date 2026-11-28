@@ -1,5 +1,5 @@
 /**
- * qflow coding-agent stdio server. Speaks the NDJSON protocol in protocol.ts.
+ * runemaxx coding-agent stdio server, built on qflow. Speaks the NDJSON protocol in protocol.ts.
  * Launch from the Rune app with: bun run agent/main.ts
  */
 import { AsyncFlow } from '@fractal-solutions/qflow';
@@ -49,7 +49,7 @@ const registry = createToolRegistry(
 
 function systemPrompt(): string {
   return [
-    'You are a coding agent embedded in a native Rune desktop app. The agentic framework is qflow.',
+    'You are runemaxx, a coding agent embedded in a native Rune desktop app. Your agentic framework is qflow.',
     `Workspace root: ${config.cwd}. All paths must be relative to it.`,
     'Use tools to inspect the codebase before answering. Prefer read_file, list_dir and search over guessing.',
     'For code changes use edit_file (exact replacement) or write_file; the user approves each side effect.',
@@ -227,7 +227,7 @@ channel
   });
 
 // Keep stderr for diagnostics; stdout is reserved for the protocol.
-process.stderr.write(`[qflow-agent] ready (provider=${config.provider}, cwd=${config.cwd})\n`);
+process.stderr.write(`[runemaxx] ready (provider=${config.provider}, cwd=${config.cwd})\n`);
 
 const reader = Bun.stdin.stream().getReader();
 const decoder = new TextDecoder();
@@ -245,7 +245,7 @@ try {
     }
   }
 } catch (error) {
-  process.stderr.write(`[qflow-agent] stdin error: ${errorMessage(error)}\n`);
+  process.stderr.write(`[runemaxx] stdin error: ${errorMessage(error)}\n`);
 } finally {
   channel.cancelAll('agent shutting down');
 }
