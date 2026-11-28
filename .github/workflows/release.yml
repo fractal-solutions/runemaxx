@@ -54,6 +54,13 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev
+
       - name: Install dependencies
         shell: bash
         run: bun install --frozen-lockfile
