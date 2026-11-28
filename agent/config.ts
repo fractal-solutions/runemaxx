@@ -90,6 +90,10 @@ export interface AgentConfig {
   maxxHome: string;
   autoApprove: boolean;
   maxSteps: number;
+  /** Whole-turn retries for stalled/connection-failed LLM calls (our loop, not qflow's). */
+  maxLlmAttempts: number;
+  /** Bun socket idle deadline in ms; reset on every streamed byte. 0 disables it. */
+  httpIdleTimeoutMs: number;
   mock: boolean;
 }
 
@@ -156,6 +160,17 @@ export function insideDirectory(root: string, candidate: string): boolean {
   return candidateKey === rootKey || candidateKey.startsWith(`${rootKey}${path.sep}`);
 }
 
+function positiveInt(value: string, fallback: number): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.max(1, Math.floor(parsed)) : fallback;
+}
+
+function nonNegativeInt(value: string, fallback: number): number {
+  if (!value.trim()) return fallback;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : fallback;
+}
+
 export function configFromEnv(): AgentConfig {
   const stored = readSettings();
   const providerId = env('QFLOW_PROVIDER') || stored.provider || (env('DEEPSEEK_API_KEY') ? 'deepseek' : 'openai-compatible');
@@ -172,6 +187,8 @@ export function configFromEnv(): AgentConfig {
     maxxHome,
     autoApprove: env('QFLOW_AUTO_APPROVE') === '1' || stored.autoApprove === true,
     maxSteps: Number(env('QFLOW_MAX_STEPS') || stored.maxSteps || 40),
+    maxLlmAttempts: positiveInt(env('QFLOW_LLM_ATTEMPTS'), 3),
+    httpIdleTimeoutMs: nonNegativeInt(env('QFLOW_HTTP_IDLE_TIMEOUT_MS'), 1_800_000),
     mock: env('QFLOW_MOCK') === '1',
   };
 }
@@ -185,6 +202,7 @@ export function llmOptions(config: AgentConfig): Record<string, unknown> {
     apiKey: config.apiKey || undefined,
     ...(config.baseUrl ? { baseUrl: config.baseUrl } : {}),
     stream: true,
+    // Retries live in CodingAgentNode so each attempt can reset streamed text in the UI.
     maxRetries: 1,
   };
 }
@@ -198,6 +216,8 @@ export function publicConfig(config: AgentConfig) {
     hasKey: Boolean(config.apiKey) || config.provider === 'ollama',
     autoApprove: config.autoApprove,
     maxSteps: config.maxSteps,
+    maxLlmAttempts: config.maxLlmAttempts,
+    httpIdleTimeoutMs: config.httpIdleTimeoutMs,
     mock: config.mock,
   };
 }

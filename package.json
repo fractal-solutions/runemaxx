@@ -6,6 +6,7 @@
     "agent": "bun run agent/main.ts",
     "agent:mock": "bun run agent/mock-main.ts",
     "selftest": "bun run agent/selftest.ts",
+    "icon": "bun run scripts/make-icon.ts",
     "start": "bun run scripts/start.ts",
     "app": "cargo run --manifest-path app/Cargo.toml",
     "app:release": "cargo build --release --manifest-path app/Cargo.toml"

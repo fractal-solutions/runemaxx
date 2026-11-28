@@ -12,7 +12,7 @@ import type { ToolRegistry } from '@fractal-solutions/qflow/tool-spec';
 import type { Channel } from './protocol';
 import type { AgentConfig } from './config';
 import { llmOptions } from './config';
-import { errorMessage } from './protocol';
+import { errorKind, errorMessage, isRetryableTurnError } from './protocol';
 
 export interface SessionLike {
   id: string;
@@ -111,6 +111,8 @@ export function createLLM(config: AgentConfig): LLMNode {
   });
 }
 
+const backoff = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
+
 export class CodingAgentNode extends AsyncNode {
   readonly controller: AbortController;
 
@@ -147,7 +149,25 @@ export class CodingAgentNode extends AsyncNode {
         },
       });
 
-      const result = await this.deps.llm.runAsync({}, observer);
+      const maxAttempts = Math.max(1, config().maxLlmAttempts);
+      let result: any;
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          result = await this.deps.llm.runAsync({}, observer);
+          break;
+        } catch (error) {
+          if (signal.aborted || !isRetryableTurnError(error) || attempt >= maxAttempts) throw error;
+          emit('llm.retry', {
+            sessionId: session.id,
+            id: messageId,
+            attempt,
+            maxAttempts,
+            kind: errorKind(error),
+            error: errorMessage(error),
+          });
+          await backoff(Math.min(1500, 400 * attempt));
+        }
+      }
       const text: string = result?.text ?? '';
       finalText = text;
       emit('assistant.end', {

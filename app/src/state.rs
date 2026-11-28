@@ -1,4 +1,4 @@
-use rune::{TextEdit, Tx};
+use rune::{Image, ImageCache, TextEdit, Tx};
 use rune_kit::diff::{DiffState, FileDiff};
 use rune_kit::shell::PaneState;
 use serde::Deserialize;
@@ -22,6 +22,29 @@ pub enum ApprovalMode {
     Locked,
 }
 
+/// Explicit turn phase. `busy` alone could not tell a retry from a fresh run or a stop.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TurnPhase {
+    #[default]
+    Idle,
+    Running,
+    Retrying,
+    Waiting,
+    Failed,
+}
+
+impl TurnPhase {
+    pub fn label(self) -> &'static str {
+        match self {
+            TurnPhase::Idle => "READY",
+            TurnPhase::Running => "RUNNING",
+            TurnPhase::Retrying => "RETRYING",
+            TurnPhase::Waiting => "WAITING",
+            TurnPhase::Failed => "STOPPED",
+        }
+    }
+}
+
 impl ApprovalMode {
     pub fn label(self) -> &'static str {
         match self {
@@ -36,6 +59,15 @@ impl ApprovalMode {
             ApprovalMode::Ask => "Ask every action",
             ApprovalMode::Auto => "Routine actions flow",
             ApprovalMode::Locked => "Nothing bypasses a prompt",
+        }
+    }
+
+    /// Wire value must match the agent's lowercase enum, not the display label.
+    pub fn wire(self) -> &'static str {
+        match self {
+            ApprovalMode::Ask => "ask",
+            ApprovalMode::Auto => "auto",
+            ApprovalMode::Locked => "locked",
         }
     }
 
@@ -62,7 +94,7 @@ pub struct ChatMessage {
 }
 
 impl ChatMessage {
-    fn new(id: String, role: Role) -> Self {
+    pub(crate) fn new(id: String, role: Role) -> Self {
         ChatMessage {
             id,
             role,
@@ -169,6 +201,8 @@ pub struct State {
     pub messages: Vec<ChatMessage>,
     pub approvals: Vec<Approval>,
     pub busy: bool,
+    pub phase: TurnPhase,
+    pub can_retry: bool,
     pub status: String,
     pub diagnostics: Vec<String>,
     pub pending_session_get: Option<String>,
@@ -182,6 +216,9 @@ pub struct State {
     pub inspector: PaneState,
     pub bridge: Option<Bridge>,
     pub dark: bool,
+    /** The Maxx brand mark, decoded once at startup from the same icon as the taskbar. */
+    pub logo: Option<Image>,
+    pub logo_cache: Option<ImageCache>,
 }
 
 impl State {
@@ -220,6 +257,8 @@ impl Default for State {
             messages: Vec::new(),
             approvals: Vec::new(),
             busy: false,
+            phase: TurnPhase::Idle,
+            can_retry: false,
             status: "Connecting to runemaxx agent…".into(),
             diagnostics: Vec::new(),
             pending_session_get: None,
@@ -233,6 +272,8 @@ impl Default for State {
             inspector: PaneState::new(380.0).range(260.0, 640.0),
             bridge: None,
             dark: theme::load_dark(),
+            logo: None,
+            logo_cache: None,
         }
     }
 }
@@ -383,9 +424,16 @@ pub fn apply_event(state: &mut State, method: &str, params: &Value) {
         }
         "turn.start" if relevant_event(state, params) => {
             let session_id = text(params, "sessionId");
+            let replay = bool_value(params, "replay");
             patch_session(state, &session_id, Some(true), Some("working…"));
             state.busy = true;
-            state.status = "runemaxx is working…".into();
+            state.phase = TurnPhase::Running;
+            state.can_retry = false;
+            state.status = if replay {
+                "Replaying the same request — turn is active.".into()
+            } else {
+                "Turn is active — streaming or using tools.".into()
+            };
             if state.selected.is_empty() {
                 state.selected = session_id;
             }
@@ -409,6 +457,22 @@ pub fn apply_event(state: &mut State, method: &str, params: &Value) {
                 message.text = text(params, "text");
                 message.streaming = false;
             }
+        }
+        "llm.retry" if relevant_event(state, params) => {
+            let id = text(params, "id");
+            if let Some(message) = state.messages.iter_mut().rev().find(|m| m.id == id && m.role == Role::Assistant) {
+                message.text.clear();
+                message.streaming = true;
+            }
+            let attempt = params.get("attempt").and_then(Value::as_u64).unwrap_or(1);
+            let max = params.get("maxAttempts").and_then(Value::as_u64).unwrap_or(1);
+            let kind = text(params, "kind");
+            state.busy = true;
+            state.phase = TurnPhase::Retrying;
+            state.status = format!(
+                "Connection stalled ({kind}) — retrying {attempt}/{max}. Turn is still active; do not resend."
+            );
+            push_diagnostic(state, format!("Retry {attempt}/{max} after {kind}: {}", text(params, "error")));
         }
         "tool.start" if relevant_event(state, params) => {
             let mut message = ChatMessage::new(text(params, "id"), Role::Tool);
@@ -439,15 +503,30 @@ pub fn apply_event(state: &mut State, method: &str, params: &Value) {
         "turn.end" if relevant_event(state, params) => {
             let session_id = text(params, "sessionId");
             let ok = bool_value(params, "ok");
+            let kind = text(params, "kind");
+            let retryable = bool_value(params, "retryable") && bool_value(params, "replayable");
             state.busy = false;
+            state.can_retry = !ok && retryable;
+            state.phase = if ok { TurnPhase::Idle } else { TurnPhase::Failed };
             state.status = if ok {
-                "Done".into()
+                "Done — nothing is running.".into()
             } else {
                 let error = text(params, "error");
-                push_diagnostic(state, format!("Turn failed: {error}"));
-                format!("Error: {error}")
+                push_diagnostic(state, format!("Turn stopped ({kind}): {error}"));
+                let headline = match kind.as_str() {
+                    "timeout" => "Stopped after a connection timeout.",
+                    "connection" => "Stopped after a connection failure.",
+                    "cancelled" => "Stopped by you.",
+                    _ => "Stopped: the turn failed.",
+                };
+                let next = if retryable {
+                    "Use Retry to replay the same request, or Send to start a new one."
+                } else {
+                    "Send a new request to continue."
+                };
+                format!("{headline} Nothing is running. {next}")
             };
-            patch_session(state, &session_id, Some(false), Some(if ok { "Done" } else { "Failed" }));
+            patch_session(state, &session_id, Some(false), Some(if ok { "Done" } else { "Stopped" }));
         }
         _ => {}
     }
@@ -468,7 +547,11 @@ pub fn apply_server_request(state: &mut State, wire_id: u64, method: &str, param
         dangerous: bool_value(params, "dangerous"),
     });
     state.busy = true;
-    state.status = format!("Approval required: {}", tool_label(&text(params, "tool")));
+    state.phase = TurnPhase::Waiting;
+    state.status = format!(
+        "Waiting for your approval: {}. The turn is paused, not running.",
+        tool_label(&text(params, "tool"))
+    );
 }
 
 /// Apply a UI → agent response, identified by the request method.
@@ -483,8 +566,15 @@ pub fn apply_response(
     if !ok {
         let message = format!("{} failed: {}", method, error.unwrap_or("unknown error"));
         push_diagnostic(state, &message);
-        state.status = message;
         state.busy = false;
+        if matches!(method, "prompt" | "session.retry") {
+            // The turn never started, so there is nothing to retry or stop.
+            state.phase = TurnPhase::Failed;
+            state.can_retry = false;
+            state.status = format!("Turn did not start: {message} Nothing is running. Send a new request to continue.");
+        } else {
+            state.status = message;
+        }
         return;
     }
     match method {
@@ -542,9 +632,20 @@ pub fn apply_response(
         "session.updated" => upsert_session(&mut state.sessions, result),
         "prompt" => {
             state.busy = true;
-            state.status = "runemaxx is working…".into();
+            state.phase = TurnPhase::Running;
+            state.can_retry = false;
+            state.status = "Turn accepted — running now.".into();
         }
-        "cancel" => state.status = "Stopped".into(),
+        "session.retry" => {
+            state.busy = true;
+            state.phase = TurnPhase::Retrying;
+            state.can_retry = false;
+            state.status = "Replaying the same request — turn is active.".into();
+        }
+        "cancel" => {
+            // The agent confirms with turn.end; until then the turn is still active.
+            state.status = "Stop request sent — waiting for the agent to confirm it stopped.".into();
+        }
         _ => {}
     }
 }
@@ -567,9 +668,31 @@ pub fn send_prompt(state: &mut State, _tx: &mut Tx) {
     });
     state.draft = TextEdit::new("");
     state.busy = true;
-    state.status = "runemaxx is working…".into();
+    state.phase = TurnPhase::Running;
+    state.can_retry = false;
+    state.status = "Turn accepted — running now.".into();
     if let Some(bridge) = bridge(state) {
         bridge.request("prompt", json!({ "sessionId": session_id, "text": body }));
+    }
+}
+
+/// Replay the same user request after a timeout/connection failure. Rewinds the visible
+/// transcript so the user does not see a duplicate prompt or a stale failure message.
+pub fn retry_turn(state: &mut State) {
+    if !state.can_retry || state.busy {
+        return;
+    }
+    if let Some(index) = state.messages.iter().rposition(|message| message.role == Role::User) {
+        state.messages.truncate(index + 1);
+    }
+    state.diff = None;
+    state.busy = true;
+    state.phase = TurnPhase::Retrying;
+    state.can_retry = false;
+    state.status = "Replaying the same request — turn is active, do not resend.".into();
+    let session_id = state.selected.clone();
+    if let Some(bridge) = bridge(state) {
+        bridge.request("session.retry", json!({ "sessionId": session_id }));
     }
 }
 
@@ -577,6 +700,8 @@ pub fn new_session(state: &mut State) {
     if let Some(bridge) = bridge(state) {
         bridge.request("session.new", json!({}));
     }
+    state.can_retry = false;
+    state.phase = TurnPhase::Idle;
 }
 
 pub fn select_session(state: &mut State, id: String) {
@@ -586,6 +711,9 @@ pub fn select_session(state: &mut State, id: String) {
     state.selected = id.clone();
     state.messages.clear();
     state.diff = None;
+    // Retry belongs to one session; never carry it into another.
+    state.can_retry = false;
+    state.phase = TurnPhase::Idle;
     request_session(state, &id);
 }
 
@@ -598,6 +726,8 @@ pub fn delete_session(state: &mut State, id: String) {
         state.selected = state.sessions.first().map(|s| s.id.clone()).unwrap_or_default();
         state.messages.clear();
         state.diff = None;
+        state.can_retry = false;
+        state.phase = TurnPhase::Idle;
         let selected = state.selected.clone();
         request_session(state, &selected);
     }
@@ -607,7 +737,8 @@ pub fn stop(state: &mut State) {
     if let Some(bridge) = bridge(state) {
         bridge.request("cancel", json!({ "id": state.selected.clone() }));
     }
-    state.status = "Stopping…".into();
+    state.can_retry = false;
+    state.status = "Stopping — waiting for the agent to confirm it is stopped.".into();
 }
 
 pub fn answer_approval(state: &mut State, index: usize, approved: bool, always: bool) {
@@ -616,7 +747,13 @@ pub fn answer_approval(state: &mut State, index: usize, approved: bool, always: 
             bridge.respond(approval.wire_id, true, json!({ "approved": approved, "always": always }));
         }
         state.approvals.remove(index);
-        state.status = if approved { "Approved".into() } else { "Denied".into() };
+        state.busy = true;
+        state.phase = TurnPhase::Running;
+        state.can_retry = false;
+        state.status = format!(
+            "Turn resumed after your {} — active again.",
+            if approved { "approval" } else { "denial" }
+        );
     }
 }
 
@@ -629,7 +766,7 @@ pub fn set_approval_mode(state: &mut State, mode: ApprovalMode) {
         session.approval_mode = mode;
     }
     if let Some(bridge) = bridge(state) {
-        bridge.request("session.setApproval", json!({ "sessionId": session_id, "mode": mode.label() }));
+        bridge.request("session.setApproval", json!({ "sessionId": session_id, "mode": mode.wire() }));
     }
     state.status = format!("Approval · {} — {}", mode.label(), mode.detail());
 }
@@ -731,6 +868,9 @@ fn now() -> u128 {
 
 /// Snapshot seed: a short conversation with a tool result.
 pub fn seed_chat(state: &mut State) {
+    state.busy = false;
+    state.phase = TurnPhase::Idle;
+    state.can_retry = false;
     state.status = "Ready · demo session".into();
     state.provider = "deepseek".into();
     state.model = "deepseek-chat".into();
@@ -765,7 +905,9 @@ pub fn seed_approval(state: &mut State) {
         preview: "rm -rf build/cache".into(),
         dangerous: true,
     });
-    state.status = "Approval required: repo.shell".into();
+    state.busy = true;
+    state.phase = TurnPhase::Waiting;
+    state.status = "Waiting for your approval: repo.shell. The turn is paused, not running.".into();
     push_diagnostic(state, "Demo: destructive command requires confirmation");
 }
 

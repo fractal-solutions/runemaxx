@@ -107,3 +107,20 @@ export class Channel {
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
+
+export type TurnErrorKind = 'timeout' | 'connection' | 'cancelled' | 'other';
+
+/** Classify network failures so the UI can say whether a retry makes sense. */
+export function errorKind(error: unknown): TurnErrorKind {
+  const text = errorMessage(error).toLowerCase();
+  if (/cancelled by user|abort(ed)? by user/.test(text)) return 'cancelled';
+  if (/etimedout|timed? ?out|timeout|idle deadline/.test(text)) return 'timeout';
+  if (/econnreset|econnrefused|enotfound|ehostunreach|enetunreach|fetch failed|unable to connect|network/.test(text)) return 'connection';
+  return 'other';
+}
+
+/** A stalled connection is safe to retry; a cancellation or bad request is not. */
+export function isRetryableTurnError(error: unknown): boolean {
+  const kind = errorKind(error);
+  return kind === 'timeout' || kind === 'connection';
+}

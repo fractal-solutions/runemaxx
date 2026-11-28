@@ -112,6 +112,13 @@ try {
   if (readToolEnd.params.result?.path !== 'package.json') throw new Error('unexpected read_file result');
 
   resetLog();
+  const replay = await request('session.retry', { sessionId: session.id });
+  if (!replay.replayed) throw new Error('session.retry did not replay the turn');
+  const retryEnd = await waitFor('turn.end');
+  if (!retryEnd.ok) throw new Error(`retry turn failed: ${retryEnd.error}`);
+  if (!events.some(e => e.method === 'assistant.delta')) throw new Error('retry produced no streamed output');
+
+  resetLog();
   await request('prompt', { sessionId: session.id, text: 'Write the approval-gate note.' });
   const writeEnd = await waitFor('turn.end');
   if (!writeEnd.ok) throw new Error(`write turn failed: ${writeEnd.error}`);
@@ -122,7 +129,8 @@ try {
   const writeToolEnd = events.find(e => e.method === 'tool.end' && e.params.name === 'repo_write_file');
   if (!writeToolEnd?.params.diff) throw new Error('write tool returned no diff');
 
-  const autoSession = await request('session.setApproval', { sessionId: session.id, mode: 'auto' });
+  // The UI sends display-cased labels ("Auto"); the agent must normalize them.
+  const autoSession = await request('session.setApproval', { sessionId: session.id, mode: 'Auto' });
   if (autoSession.approvalMode !== 'auto') throw new Error('session approval mode was not set');
   resetLog();
   await request('prompt', { sessionId: session.id, text: 'Run dangerous rm -rf cleanup.' });
@@ -148,7 +156,7 @@ try {
   if (emptyList.projects.length !== 0) throw new Error('new MAXX home was not empty');
 
   console.log(
-    `PASS: mock turn (${deltas.length} deltas), approval gate=${approval.params.tool}, ` +
+    `PASS: mock turn (${deltas.length} deltas), retry=ok, approval gate=${approval.params.tool}, ` +
     `dangerous gate=${dangerousApproval.params.tool}, mode=locked, project + MAXX home settable`,
   );
 } catch (error) {

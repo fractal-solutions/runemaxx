@@ -48,6 +48,8 @@ DEEPSEEK_API_KEY=sk-...
 # or OPENAI_API_KEY / OPENROUTER_API_KEY / ANTHROPIC_API_KEY
 # RUNEMAX_HOME=C:/path/to/your/MAXX-projects
 # QFLOW_CWD=C:/path/to/the/project/you/want/the/agent/to/edit
+# QFLOW_HTTP_IDLE_TIMEOUT_MS=1800000  # 30 min socket idle deadline (0 disables)
+# QFLOW_LLM_ATTEMPTS=3                # retries for stalled/connection-failed calls
 ```
 
 Then run the same command again:
@@ -62,15 +64,34 @@ MAXX projects are direct child folders of `RUNEMAX_HOME`, which defaults to `~/r
 
 The toolbar's **Dark / Light** button switches between two flat, opaque high-contrast themes and saves the choice. Set `RUNEMAX_THEME=light` or `RUNEMAX_THEME=dark` in `.env` to force one at startup.
 
+The dark **Maxx** mark is the same PNG in the sidebar, the toolbar, an empty chat, and the window/taskbar icon (title bar, taskbar and Alt+Tab on Windows). The asset lives at `app/assets/maxx-icon.png`; regenerate it with `bun run icon` (the generator uses no native image dependencies). To give Explorer a custom icon for the `.exe` itself, embed a `.ico` resource in the binary — `rune::set_app_icon` covers the running window and taskbar.
+
 Other useful commands:
 
 ```powershell
 bun run selftest    # offline protocol + approval-gate smoke test
+bun run icon        # regenerate app/assets/maxx-icon.png
 bun run app         # run the app directly (requires cargo on PATH, no .env setup)
 bun run agent:mock  # run just the agent against the mock adapter
 ```
 
 Errors and agent stderr appear in an in-app **Diagnostics** panel with **Copy all** and **Clear** buttons, so you can paste the full message without selecting text.
+
+### Timeouts, turn states, and retry
+
+A slow provider should not fail just because no bytes arrive for a few minutes while you look away. The agent sets Bun's socket idle deadline to 30 minutes by default (`QFLOW_HTTP_IDLE_TIMEOUT_MS`, milliseconds; `0` disables it). The timer resets on every streamed byte, so it does not cut off a long response. If a connection still stalls or drops, the LLM call is retried up to `QFLOW_LLM_ATTEMPTS` times (default 3) with short backoff; partial streamed text is cleared between attempts so you never see a half-finished reply stitched to a new one.
+
+The toolbar pill and the strip above the composer always show one explicit state:
+
+| State | Meaning | What to do |
+| --- | --- | --- |
+| `READY` | Nothing is running. | Send a request. |
+| `RUNNING` | Turn active — streaming or using tools. | Wait, or press **Stop**. |
+| `RETRYING` | A stalled call is being retried automatically; the turn is still active. | Do nothing — do not resend. |
+| `WAITING` | Paused on an approval gate. | Approve or deny. |
+| `STOPPED` | Turn finished or failed; nothing is running. | Press **Retry turn** after a timeout/connection failure, or send a new request. |
+
+**Retry turn** replays the same user message after rewinding the transcript, so you do not create a duplicate prompt. Tool actions that already completed may run again. There is no ambiguous "Continue" button: a failed turn is plainly stopped, and **Send** always starts a new turn.
 
 ## Headless verification (Rune's agent tooling)
 
@@ -84,6 +105,8 @@ $bin = 'target\debug\runemaxx.exe'
 & $bin --scene light --snap target/headless/light.png --settle
 & $bin --scene approval --snap target/headless/approval.png --settle
 & $bin --scene approval-light --snap target/headless/approval-light.png --settle
+& $bin --scene failure --snap target/headless/failure.png --settle
+& $bin --scene failure-light --snap target/headless/failure-light.png --settle
 & $bin --scene controls --snap target/headless/controls.png --settle
 & $bin --scene diff --snap target/headless/diff.png --settle
 & $bin --scene chat --tree target/tree.json --settle

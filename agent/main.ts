@@ -17,12 +17,14 @@ import {
   setMaxxHome,
   type AgentConfig,
 } from './config';
-import { Channel, errorMessage } from './protocol';
+import { installHttpIdleTimeout } from './http';
+import { Channel, errorKind, errorMessage } from './protocol';
 import { createToolRegistry, type ApprovalMode, type ApprovalResponse } from './tools';
 import { CodingAgentNode, createLLM } from './agent';
 
 const channel = new Channel(line => process.stdout.write(`${line}\n`));
 let config: AgentConfig = configFromEnv();
+installHttpIdleTimeout(config.httpIdleTimeoutMs);
 
 type DisplayMessage = {
   id: string;
@@ -50,6 +52,13 @@ interface Session {
 }
 
 const sessions = new Map<string, Session>();
+/** Enough state to replay a failed turn without adding a second user message. */
+interface TurnSnapshot {
+  text: string;
+  llmStart: number;
+  displayStart: number;
+}
+const lastTurns = new Map<string, TurnSnapshot>();
 const registry = createToolRegistry({
   config: () => config,
   notify: (method, params) => channel.event(method, params),
@@ -126,6 +135,13 @@ function record(session: Session, method: string, params: any): void {
     } else {
       session.display.push({ id: String(params.id), role: 'assistant', text: String(params.text ?? '') });
     }
+  } else if (method === 'llm.retry') {
+    // A failed attempt may have streamed partial text; start the next attempt clean.
+    const message = session.display.find(m => m.id === params.id && m.role === 'assistant');
+    if (message) {
+      message.text = '';
+      message.streaming = true;
+    }
   } else if (method === 'tool.start') {
     session.display.push({
       id: String(params.id),
@@ -157,6 +173,71 @@ async function commitConfig() {
   saveSettings(config);
   channel.event('config.changed', publicConfig(config));
   channel.event('workspace.changed', await workspacePayload());
+}
+
+/** Start or replay a turn. Replay rewinds the session to before the same user message. */
+async function startTurn(session: Session, text: string, replay: boolean) {
+  if (session.running) throw new Error('This session is already running. Stop it first.');
+  const clean = text.trim();
+  if (!clean) throw new Error('Empty prompt.');
+
+  const prior = replay ? lastTurns.get(session.id) : undefined;
+  if (replay && !prior) throw new Error('No previous turn to retry.');
+  if (prior) {
+    session.llmMessages.length = prior.llmStart;
+    session.display.length = prior.displayStart;
+  }
+
+  if (session.title === 'New session' && !replay) {
+    session.title = clean.length > 48 ? `${clean.slice(0, 48)}…` : clean;
+  }
+
+  const llmStart = session.llmMessages.length;
+  const displayStart = session.display.length;
+  session.display.push({ id: crypto.randomUUID(), role: 'user', text: clean });
+  session.llmMessages.push({ role: 'user', content: clean });
+  lastTurns.set(session.id, { text: clean, llmStart, displayStart });
+  session.updatedAt = Date.now();
+  session.running = true;
+
+  const emit = (method: string, eventParams: Record<string, unknown>) => {
+    channel.event(method, eventParams);
+    record(session, method, eventParams);
+  };
+  const llm = createLLM(config);
+  const node = new CodingAgentNode({ channel, llm, session, registry, config: () => config, emit });
+  session.controller = node.controller;
+  channel.event('session.updated', sessionMeta(session));
+  channel.event('turn.start', { sessionId: session.id, replay });
+
+  void (async () => {
+    try {
+      const answer = await new AsyncFlow(node).runAsync({});
+      emit('turn.end', { sessionId: session.id, ok: true, kind: 'ok', text: answer ?? '' });
+    } catch (error) {
+      const kind = errorKind(error);
+      const message = errorMessage(error);
+      emit('turn.end', {
+        sessionId: session.id,
+        ok: false,
+        error: message,
+        kind,
+        retryable: kind === 'timeout' || kind === 'connection',
+        replayable: lastTurns.has(session.id),
+      });
+      session.display.push({
+        id: crypto.randomUUID(),
+        role: 'assistant',
+        text: `${kind === 'cancelled' ? 'Stopped' : 'Error'}: ${message}`,
+      });
+    } finally {
+      session.running = false;
+      session.controller = undefined;
+      channel.event('session.updated', sessionMeta(session));
+    }
+  })();
+
+  return { accepted: true, sessionId: session.id, replayed: replay };
 }
 
 channel
@@ -238,7 +319,8 @@ channel
   })
   .on('session.setApproval', params => {
     const session = getSession(String(params.sessionId ?? ''));
-    const mode = String(params.mode ?? '');
+    // Accept display-cased values from older UI builds too ("Auto", "Locked").
+    const mode = String(params.mode ?? '').trim().toLowerCase();
     if (!['ask', 'auto', 'locked'].includes(mode)) throw new Error(`Unknown approval mode: ${mode}`);
     session.approvalMode = mode as ApprovalMode;
     session.allowed.clear();
@@ -251,6 +333,7 @@ channel
     const session = sessions.get(id);
     if (session?.running) session.controller?.abort(new Error('Session deleted'));
     sessions.delete(id);
+    lastTurns.delete(id);
     return { ok: true };
   })
   .on('cancel', params => {
@@ -260,44 +343,11 @@ channel
   })
   .on('prompt', async params => {
     const session = getSession(String(params.sessionId ?? ''));
-    if (session.running) throw new Error('This session is already running. Stop it first.');
-    const text = String(params.text ?? '').trim();
-    if (!text) throw new Error('Empty prompt.');
-
-    if (session.title === 'New session') {
-      session.title = text.length > 48 ? `${text.slice(0, 48)}…` : text;
-    }
-    session.updatedAt = Date.now();
-    session.display.push({ id: crypto.randomUUID(), role: 'user', text });
-    session.llmMessages.push({ role: 'user', content: text });
-    channel.event('session.updated', sessionMeta(session));
-
-    const emit = (method: string, eventParams: Record<string, unknown>) => {
-      channel.event(method, eventParams);
-      record(session, method, eventParams);
-    };
-    const llm = createLLM(config);
-    const node = new CodingAgentNode({ channel, llm, session, registry, config: () => config, emit });
-    session.controller = node.controller;
-    session.running = true;
-    channel.event('turn.start', { sessionId: session.id });
-
-    void (async () => {
-      try {
-        const answer = await new AsyncFlow(node).runAsync({});
-        emit('turn.end', { sessionId: session.id, ok: true, text: answer ?? '' });
-      } catch (error) {
-        const message = errorMessage(error);
-        emit('turn.end', { sessionId: session.id, ok: false, error: message });
-        session.display.push({ id: crypto.randomUUID(), role: 'assistant', text: `Error: ${message}` });
-      } finally {
-        session.running = false;
-        session.controller = undefined;
-        channel.event('session.updated', sessionMeta(session));
-      }
-    })();
-
-    return { accepted: true, sessionId: session.id };
+    return startTurn(session, String(params.text ?? ''), false);
+  })
+  .on('session.retry', async params => {
+    const session = getSession(String(params.sessionId ?? ''));
+    return startTurn(session, lastTurns.get(session.id)?.text ?? '', true);
   })
   .on('shutdown', () => {
     channel.event('agent.stopped', {});

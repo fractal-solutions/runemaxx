@@ -5,9 +5,26 @@ mod theme;
 mod view;
 
 use bridge::Bridge;
-use rune::AppSpec;
+use rune::{AppSpec, ImageCache, Waker};
 use serde_json::json;
-use state::{push_diagnostic, seed_approval, seed_chat, seed_controls, seed_diff, State};
+use state::{
+    push_diagnostic, seed_approval, seed_chat, seed_controls, seed_diff, ChatMessage, Role, State,
+    TurnPhase,
+};
+
+/// One asset for the in-app mark and the window/taskbar icon.
+const ICON: &[u8] = include_bytes!("../assets/maxx-icon.png");
+
+fn setup_logo(state: &mut State, waker: Waker) {
+    let cache = ImageCache::new(waker);
+    let logo = cache.load(ICON);
+    if let Err(error) = logo.wait() {
+        push_diagnostic(state, format!("Maxx logo failed to load: {error:?}"));
+        return;
+    }
+    state.logo_cache = Some(cache);
+    state.logo = Some(logo);
+}
 
 fn seed_light(state: &mut State) {
     seed_chat(state);
@@ -16,6 +33,26 @@ fn seed_light(state: &mut State) {
 
 fn seed_approval_light(state: &mut State) {
     seed_approval(state);
+    state.dark = false;
+}
+
+fn seed_failure(state: &mut State) {
+    seed_chat(state);
+    state.phase = TurnPhase::Failed;
+    state.can_retry = true;
+    state.busy = false;
+    state.status = "Stopped after a connection timeout. Nothing is running. Use Retry to replay the same request, or Send to start a new one.".into();
+    state.messages.push(ChatMessage {
+        id: "failed".into(),
+        role: Role::Assistant,
+        text: "Error: ETIMEDOUT: Unable to connect. Is the computer able to access the url?".into(),
+        ..ChatMessage::new("failed".into(), Role::Assistant)
+    });
+    push_diagnostic(state, "Turn stopped (timeout): ETIMEDOUT: Unable to connect. Is the computer able to access the url?");
+}
+
+fn seed_failure_light(state: &mut State) {
+    seed_failure(state);
     state.dark = false;
 }
 
@@ -28,10 +65,13 @@ fn spec() -> AppSpec<State> {
             ("light", seed_light as fn(&mut State)),
             ("approval", seed_approval as fn(&mut State)),
             ("approval-light", seed_approval_light as fn(&mut State)),
+            ("failure", seed_failure as fn(&mut State)),
+            ("failure-light", seed_failure_light as fn(&mut State)),
             ("controls", seed_controls as fn(&mut State)),
             ("diff", seed_diff as fn(&mut State)),
         ],
-        ..AppSpec::new("runemaxx · Agentic Studio", (1180.0, 760.0), State::default, view::view)
+        setup: Some(setup_logo),
+        ..AppSpec::new("Maxx · Agentic Studio", (1180.0, 760.0), State::default, view::view)
     }
 }
 
@@ -42,6 +82,14 @@ fn main() {
             .iter()
             .any(|flag| arg.starts_with(flag))
     });
+
+    // Rune applies this to the title bar, taskbar and Alt+Tab. It must happen before run(),
+    // while the window is still being created.
+    if !headless {
+        if let Err(error) = rune::set_app_icon(ICON) {
+            eprintln!("[runemaxx] app icon: {error}");
+        }
+    }
 
     let app = rune::App::new(spec());
     if !headless {

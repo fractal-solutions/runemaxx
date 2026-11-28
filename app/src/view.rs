@@ -1,5 +1,5 @@
 use rune::{
-    col, color::hex, el, row, text, Color, Cx, El, ScrollSpec, TextStyle,
+    col, color::hex, el, row, text, Color, Cx, El, ScrollSpec, SurfaceFit, TextStyle,
 };
 use rune_kit::diff::DiffView;
 use rune_kit::markdown::{Markdown, MarkdownStyle};
@@ -9,9 +9,10 @@ use serde_json::Value;
 
 use crate::state::{
     answer_approval, clear_diagnostics, close_diff, create_project, cycle_approval_mode,
-    delete_session, diagnostics_text, new_session, save_api_key, save_maxx_home, select_project,
-    select_session, send_prompt, set_approval_mode, set_model, set_provider, stop, tool_label,
-    toggle_auto_approve, toggle_theme, ApprovalMode, ChatMessage, Role, SessionMeta, State,
+    delete_session, diagnostics_text, new_session, retry_turn, save_api_key, save_maxx_home,
+    select_project, select_session, send_prompt, set_approval_mode, set_model, set_provider, stop,
+    tool_label, toggle_auto_approve, toggle_theme, ApprovalMode, ChatMessage, Role, SessionMeta,
+    State, TurnPhase,
 };
 
 fn label(_k: &Kit) -> TextStyle {
@@ -83,10 +84,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(transcript(s, &k).grow(1.0))
         .child(approvals(s, &k))
         .child(diagnostics(s, &k))
+        .child(turn_banner(s, &k))
         .child(composer(s, &k));
 
     let toolbar = Toolbar::new()
-        .leading(brand(&k))
+        .leading(brand(s, &k))
         .trailing(
             row().gap(8.0).items_center()
                 .child(status_pill(s, &k))
@@ -123,21 +125,24 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     split.build(&k)
 }
 
-fn brand(k: &Kit) -> El {
+fn brand(s: &State, k: &Kit) -> El {
+    let mark = if let Some(logo) = &s.logo {
+        el().key("brand-mark").size(34.0, 34.0).radius(8.0)
+            .pixels_fit(logo.pixels(), SurfaceFit::Fit)
+    } else {
+        el().key("brand-mark-fallback").size(34.0, 34.0).radius(8.0)
+            .fill(k.c.bg_contrast).center()
+            .child(text("M").font(k.ty.ui_medium).color(k.c.text_contrast))
+    };
     row()
         .key("brand")
         .gap(10.0)
         .items_center()
-        .child(
-            el().key("brand-mark").size(30.0, 30.0).radius(8.0).continuous_corners()
-                .fill(k.c.bg_contrast)
-                .center()
-                .child(text("R").font(k.ty.ui_medium).color(k.c.text_contrast)),
-        )
+        .child(mark)
         .child(
             col().gap(1.0)
-                .child(text("RUNEMAXX").font(label(k)).color(ink(k)))
-                .child(text("AGENTIC STUDIO").font(k.ty.small).color(dim(k))),
+                .child(text("Maxx").font(TextStyle::new(17.0, 700.0).tracking(-0.3)).color(ink(k)))
+                .child(text("AGENTIC STUDIO").font(label(k)).color(dim(k))),
         )
 }
 
@@ -150,11 +155,14 @@ fn status_text(s: &State) -> String {
 }
 
 fn status_pill(s: &State, k: &Kit) -> El {
-    let busy = s.busy;
-    let dot = if busy { accent(k) } else { success(k) };
+    let tone = match s.phase {
+        TurnPhase::Failed => danger(k),
+        TurnPhase::Idle => success(k),
+        _ => accent(k),
+    };
     row()
         .key("status-pill")
-        .max_w(380.0)
+        .max_w(420.0)
         .padding(5.0)
         .px(10.0)
         .gap(8.0)
@@ -162,9 +170,10 @@ fn status_pill(s: &State, k: &Kit) -> El {
         .fill(k.c.layer_01)
         .border(1.0, k.c.border_base)
         .radius(8.0)
-        .child(el().size(7.0, 7.0).radius(4.0).fill(dot))
+        .child(el().size(7.0, 7.0).radius(4.0).fill(tone))
         .child(
-            text(status_text(s)).font(k.ty.small).color(ink(k)).truncate_middle(),
+            text(format!("{} · {}", s.phase.label(), status_text(s)))
+                .font(k.ty.small).color(ink(k)).truncate_middle(),
         )
 }
 
@@ -249,7 +258,7 @@ fn sidebar(s: &State, k: &Kit) -> El {
         .gap(12.0)
         .fill(k.c.layer_01)
         .border(1.0, k.c.border_base)
-        .child(brand(k))
+        .child(brand(s, k))
         .child(
             row().key("sessions-caption").w_full().items_center()
                 .child(text("SESSIONS").font(label(k)).color(dim(k)))
@@ -509,9 +518,13 @@ fn transcript(s: &State, k: &Kit) -> El {
     if s.messages.is_empty() {
         inner = inner.child(
             col().key("empty").w_full().min_w(0.0).padding(36.0).gap(10.0)
-                .child(el().size(44.0, 44.0).radius(9.0).fill(k.c.bg_contrast).center()
-                    .child(text("R").font(title(k)).color(k.c.text_contrast)))
-                .child(text("The studio is ready.").font(title(k)).color(ink(k)))
+                .child(if let Some(logo) = &s.logo {
+                    el().size(64.0, 64.0).radius(12.0).pixels_fit(logo.pixels(), SurfaceFit::Fit)
+                } else {
+                    el().size(64.0, 64.0).radius(12.0).fill(k.c.bg_contrast).center()
+                        .child(text("M").font(title(k)).color(k.c.text_contrast))
+                })
+                .child(text("Maxx is ready.").font(title(k)).color(ink(k)))
                 .child(text("Tell runemaxx what to inspect, build, or verify.").font(k.ty.body).color(soft(k))),
         );
     }
@@ -554,7 +567,7 @@ fn message_view(message: &ChatMessage, index: usize, k: &Kit) -> El {
             )
             .child(
                 col().grow(1.0).min_w(0.0).shrink().gap(4.0)
-                    .child(text("RUNEMAXX").font(label(k)).color(dim(k)))
+                    .child(text("MAXX").font(label(k)).color(dim(k)))
                     .child(Markdown::new(message.text.clone()).streaming(message.streaming).style(markdown_style(k)).build(k))
                     .child(if message.streaming { text("▍").font(k.ty.body).color(accent(k)) } else { el_none() }),
             ),
@@ -767,6 +780,52 @@ fn diagnostics(s: &State, k: &Kit) -> El {
                     .w_full().min_w(0.0).truncate_middle().selectable(true),
             ),
     )
+}
+
+/// Always-on, explicit turn state. A timeout must never leave the user guessing whether
+/// the turn is still running, retrying, waiting, or stopped — and what to do next.
+fn turn_banner(s: &State, k: &Kit) -> El {
+    let tone = match s.phase {
+        TurnPhase::Failed => danger(k),
+        TurnPhase::Idle => success(k),
+        _ => accent(k),
+    };
+
+    let headline = row().w_full().min_w(0.0).gap(9.0).items_center()
+        .child(text(s.phase.label()).font(label(k)).color(tone))
+        .child(
+            text(s.status.clone()).font(k.ty.small_medium).color(ink(k))
+                .w_full().min_w(0.0).shrink().wrap().max_lines(2).selectable(true),
+        )
+        .child(if s.can_retry {
+            Button::new("Retry turn").control_size(ControlSize::Small)
+                .variant(ButtonVariant::Contrast)
+                .on_press(retry_turn)
+                .build(k)
+                .key("retry-turn")
+                .w(84.0)
+        } else {
+            el_none()
+        });
+
+    let mut card = col().key("turn-banner").w_full().min_w(0.0).max_w(900.0)
+        .padding(9.0)
+        .gap(5.0)
+        .radius(8.0)
+        .fill(k.c.layer_03)
+        .border(1.0, tone)
+        .child(headline);
+
+    if s.can_retry {
+        card = card.child(
+            text("Replay sends the same request again — tool actions that already completed may run twice.")
+                .font(k.ty.small).color(soft(k))
+                .w_full().min_w(0.0).wrap().selectable(true),
+        );
+    }
+
+    row().key("turn-dock").w_full().min_w(0.0).justify_center().px(20.0).pb(6.0)
+        .child(card)
 }
 
 fn composer(s: &State, k: &Kit) -> El {
