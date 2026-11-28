@@ -20,6 +20,7 @@ import {
 import { installHttpIdleTimeout } from './http';
 import { Channel, errorKind, errorMessage } from './protocol';
 import { createToolRegistry, type ApprovalMode, type ApprovalResponse } from './tools';
+import { sessionTitle } from './titles';
 import { CodingAgentNode, createLLM } from './agent';
 
 const channel = new Channel(line => process.stdout.write(`${line}\n`));
@@ -189,7 +190,7 @@ async function startTurn(session: Session, text: string, replay: boolean) {
   }
 
   if (session.title === 'New session' && !replay) {
-    session.title = clean.length > 48 ? `${clean.slice(0, 48)}…` : clean;
+    session.title = sessionTitle(clean);
   }
 
   const llmStart = session.llmMessages.length;

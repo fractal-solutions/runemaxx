@@ -1,99 +1,160 @@
-# runemaxx · Agentic Studio
+<p align="center">
+  <img src="app/assets/maxx-icon.png" width="96" alt="Maxx logo" />
+</p>
 
-A Copilot-style coding agent desktop app: **runemaxx** is the agentic core (Bun/TypeScript, built on qflow), **Rune** is the native GPU-rendered UI (Rust). The two processes talk over a small bidirectional NDJSON channel on stdin/stdout, so either side can be tested independently.
+<h1 align="center">Maxx</h1>
 
-This is v1: streaming chat, sessions sidebar, file/search/git/shell tools, per-session approval modes, destructive-command gates, a MAXX projects folder, and a real split/unified diff inspector.
+<p align="center">
+  A native desktop coding agent that works in your projects, streams its answers, and asks before it changes anything.
+</p>
 
-```
-┌─────────────────────────────────────────────────────────┐
-│ Rune app (Rust)                                         │
-│ sessions+projects │ chat + compact gates │ diff inspector │
-│       NDJSON over stdio (bridge.rs)                     │
-├─────────────────────────────────────────────────────────┤
-│ runemaxx agent (Bun/TS, qflow)                          │
-│  AsyncFlow → CodingAgentNode → LLMNode                  │
-│  ToolRegistry / ToolSpec → read, list, search, write,   │
-│  edit, shell, git_status, git_diff                      │
-└─────────────────────────────────────────────────────────┘
-```
+Maxx pairs a Bun/qflow agent core with a fast Rune GPU interface. It can inspect a codebase, edit files, run shell and git commands, show diffs, and keep several conversations organized — all without leaving the app.
 
-## Why this shape
+> **Early release:** Maxx is in active development. Start in mock mode to explore the UI, then connect DeepSeek, OpenAI, OpenRouter, Anthropic, or a local Ollama model.
 
-- runemaxx's agent core is Bun-only and ESM-only; Rune is a native Rust renderer. A JSON-line protocol keeps each side in its native runtime with no FFI.
-- The agent uses qflow's `AsyncFlow`, `AsyncNode`, `LLMNode`, `ToolSpec` and `ToolRegistry`. Native tool calls (rather than `AgentEngine`'s JSON-in-a-prompt loop) keep assistant text streamable and work across OpenAI-compatible, DeepSeek, Anthropic and Ollama adapters.
-- The UI uses flat, opaque high-contrast light and dark themes plus `rune-kit`'s markdown and diff components.
+## Highlights
 
-## Requirements
+- **Streaming chat** with readable tool calls and no raw JSON in the conversation.
+- **Project workspaces** under one MAXX folder; switch folders from the sidebar.
+- **Session titles** generated from your first request, so the sidebar stays scannable.
+- **Per-session approval modes** — Ask, Auto, and Locked — with destructive commands always gated.
+- **Built-in diff viewer** for file writes and edits.
+- **Provider switching** from the app; API keys stay local and are never shown back in the UI.
+- **Clear turn states** — READY, RUNNING, RETRYING, WAITING, STOPPED — with honest retry behavior.
+- **High-contrast light and dark themes**, with a compact approval gate and copyable diagnostics.
 
-- Bun (`bun --version`)
-- Rust 1.99.1 + MSVC build tools on Windows (`rustup toolchain install 1.99.1`)
-- `@fractal-solutions/qflow` 2.0.0-canary.4 (already in `node_modules`)
-- An API key for DeepSeek/OpenAI/OpenRouter/Anthropic, **or** Ollama, **or** mock mode.
+## Get started
 
-Rune is pinned to `dacf5d89ba56939c5ff2565c7e6a2983f7f7e276` on `dev`, with the same rev in every dependency and every `[patch.crates-io]` entry (see `Cargo.toml`).
+### Requirements
 
-## Run
+- [Bun](https://bun.sh) 1.x
+- Rust 1.99.1 with MSVC build tools on Windows
+- An API key for a hosted provider, **or** Ollama, **or** mock mode
 
-No API key is required for the first run. One command creates `.env` from `.env.example`, adds cargo to `PATH` if needed, and starts the app with the mock adapter:
+The first launch creates `.env` from `.env.example`, makes sure Cargo is on `PATH`, and opens the app with the mock adapter. No key is needed:
 
 ```powershell
 bun run start
 ```
 
-To use a real provider, edit the generated `.env`:
+To use a real provider, edit the generated `.env`, then run the same command again:
 
 ```dotenv
 QFLOW_MOCK=0
 DEEPSEEK_API_KEY=sk-...
-# or OPENAI_API_KEY / OPENROUTER_API_KEY / ANTHROPIC_API_KEY
+# QFLOW_PROVIDER=deepseek
+# QFLOW_MODEL=deepseek-chat
 # RUNEMAX_HOME=C:/path/to/your/MAXX-projects
-# QFLOW_CWD=C:/path/to/the/project/you/want/the/agent/to/edit
-# QFLOW_HTTP_IDLE_TIMEOUT_MS=1800000  # 30 min socket idle deadline (0 disables)
-# QFLOW_LLM_ATTEMPTS=3                # retries for stalled/connection-failed calls
+# QFLOW_CWD=C:/path/to/the/project/you/want/Maxx/to/edit
+# RUNEMAX_THEME=dark
 ```
-
-Then run the same command again:
 
 ```powershell
 bun run start
 ```
 
-Bun loads `.env` automatically and the value is inherited by the Rust app and its child agent. `.env` is gitignored; only `.env.example` is committed.
+Bun loads `.env` automatically and passes the configuration to the native app and its agent process. `.env` is gitignored; only `.env.example` is committed.
 
-MAXX projects are direct child folders of `RUNEMAX_HOME`, which defaults to `~/runemaxx`. The folder is created on startup. Use the sidebar's **PROJECTS** card to create or switch projects; use **Controls** in the toolbar to change provider, model, API key, and the MAXX home folder. The **PERMISSIONS** bar is always visible above the chat with Ask / Auto / Locked for the active session; new sessions use the default set in **Controls**. UI changes are persisted in a local settings file outside the projects folder, so they survive restarts. Values set explicitly in `.env` still provide the initial defaults.
+## Using Maxx
 
-The toolbar's **Dark / Light** button switches between two flat, opaque high-contrast themes and saves the choice. Set `RUNEMAX_THEME=light` or `RUNEMAX_THEME=dark` in `.env` to force one at startup.
+### Projects
 
-The dark **Maxx** mark is the same PNG in the sidebar, the toolbar, an empty chat, and the window/taskbar icon (title bar, taskbar and Alt+Tab on Windows). The asset lives at `app/assets/maxx-icon.png`; regenerate it with `bun run icon` (the generator uses no native image dependencies). To give Explorer a custom icon for the `.exe` itself, embed a `.ico` resource in the binary — `rune::set_app_icon` covers the running window and taskbar.
+Each direct child folder of `RUNEMAX_HOME` is a project. The default home is `~/runemaxx` and is created on startup.
 
-Other useful commands:
+Use the **PROJECTS** card in the sidebar to:
 
-```powershell
-bun run selftest    # offline protocol + approval-gate smoke test
-bun run icon        # regenerate app/assets/maxx-icon.png
-bun run app         # run the app directly (requires cargo on PATH, no .env setup)
-bun run agent:mock  # run just the agent against the mock adapter
-```
+- create a new project folder with **New folder** and **Create**
+- select an existing folder as the working directory
 
-Errors and agent stderr appear in an in-app **Diagnostics** panel with **Copy all** and **Clear** buttons, so you can paste the full message without selecting text.
+The active folder is shown in the **PROJECT** strip above the chat. Maxx confines file tools to that folder.
 
-### Timeouts, turn states, and retry
+### Sessions
 
-A slow provider should not fail just because no bytes arrive for a few minutes while you look away. The agent sets Bun's socket idle deadline to 30 minutes by default (`QFLOW_HTTP_IDLE_TIMEOUT_MS`, milliseconds; `0` disables it). The timer resets on every streamed byte, so it does not cut off a long response. If a connection still stalls or drops, the LLM call is retried up to `QFLOW_LLM_ATTEMPTS` times (default 3) with short backoff; partial streamed text is cleared between attempts so you never see a half-finished reply stitched to a new one.
+Use **+ New session** to start a fresh conversation. Maxx gives it a short title from the first request’s first sensible clause, such as “Fix offline timeout” or “Maxx agentic studio”. Session rows also show whether a turn is running and the session’s approval mode.
 
-The toolbar pill and the strip above the composer always show one explicit state:
+### Approvals
+
+The **PERMISSIONS** bar is always visible above the chat:
+
+| Mode | Behavior |
+| --- | --- |
+| **Ask** | Prompt for every write or shell action. |
+| **Auto** | Routine actions flow; “Always” is remembered per session and action. |
+| **Locked** | Every action prompts, even previously allowed ones. |
+
+Destructive shell commands — including `rm -rf`, `rmdir /s`, `git clean -fdx`, `git reset --hard`, force push, and similar patterns — always open a compact gate in every mode. **Always** is hidden for those commands.
+
+Approval cards line up with diagnostics cards, and both are padded away from the turn-status strip above the composer.
+
+### Providers and keys
+
+Open **Controls** in the toolbar to change provider, model, API key, theme, and MAXX home. Supported presets include DeepSeek, OpenAI, OpenAI-compatible endpoints, OpenRouter, Anthropic, and Ollama. Custom base URLs can be set in `.env`. Settings persist at `~/.runemaxx/settings.json`, outside your project folders.
+
+The API key is stored locally and is never returned by the agent’s public configuration response.
+
+### Themes and window icon
+
+Use **Dark / Light** in the toolbar to switch between two flat, opaque, high-contrast themes. Set `RUNEMAX_THEME=light` or `RUNEMAX_THEME=dark` in `.env` to choose one at startup.
+
+The Maxx mark appears once in the app, in the title bar beside the sidebar toggle, and as the window/taskbar icon on Windows. It is generated from `app/assets/maxx-icon.png`; run `bun run icon` to regenerate it. The running window, title bar, taskbar, and Alt+Tab use the icon automatically. An Explorer icon for the `.exe` itself would need a bundled `.ico` resource.
+
+## Reliability
+
+A slow provider should not fail just because no bytes arrive for a few minutes while you look away. Maxx uses a 30-minute socket idle deadline that resets on every streamed byte, and retries a stalled or dropped LLM call up to three times. Partial streamed text is cleared between attempts so a new answer never stitches onto an old one.
+
+The toolbar pill and the strip above the composer always state what is happening:
 
 | State | Meaning | What to do |
 | --- | --- | --- |
-| `READY` | Nothing is running. | Send a request. |
-| `RUNNING` | Turn active — streaming or using tools. | Wait, or press **Stop**. |
-| `RETRYING` | A stalled call is being retried automatically; the turn is still active. | Do nothing — do not resend. |
-| `WAITING` | Paused on an approval gate. | Approve or deny. |
-| `STOPPED` | Turn finished or failed; nothing is running. | Press **Retry turn** after a timeout/connection failure, or send a new request. |
+| **READY** | Nothing is running. | Send a request. |
+| **RUNNING** | The turn is active — streaming or using tools. | Wait, or press **Stop**. |
+| **RETRYING** | A stalled call is being retried; the turn is still active. | Do nothing — do not resend. |
+| **WAITING** | Paused on an approval gate. | Approve or deny. |
+| **STOPPED** | The turn finished or failed; nothing is running. | Press **Retry turn** after a timeout/connection failure, or send a new request. |
 
-**Retry turn** replays the same user message after rewinding the transcript, so you do not create a duplicate prompt. Tool actions that already completed may run again. There is no ambiguous "Continue" button: a failed turn is plainly stopped, and **Send** always starts a new turn.
+**Retry turn** replays the same user message after rewinding the transcript, so you do not create a duplicate prompt. Tool actions that already completed may run again.
 
-## Headless verification (Rune's agent tooling)
+Agent stderr and protocol errors appear in the in-app **Diagnostics** card with **Copy all** and **Clear**, so the full text is easy to paste into an issue report.
+
+## Tools
+
+| Tool | What it does | Approval |
+| --- | --- | --- |
+| `repo_read_file`, `repo_list_dir`, `repo_search` | Inspect the active project | Automatic |
+| `repo_write_file`, `repo_edit_file` | Create or change files | Prompt; diff opens in the inspector |
+| `repo_shell`, `repo_git_status`, `repo_git_diff` | Run commands and inspect git state | Prompt; destructive commands always prompt |
+
+Wire names use underscores for OpenAI/DeepSeek-compatible tool validation. The UI renders them with dots.
+
+## Configuration reference
+
+Values set in `.env` provide startup defaults; values changed in **Controls** persist locally and take effect on the next change.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `QFLOW_MOCK` | `0` | `1` uses the built-in mock adapter. |
+| `QFLOW_PROVIDER` | DeepSeek when a key is present, otherwise OpenAI-compatible | Provider preset. |
+| `QFLOW_MODEL` | Provider default | Model name. |
+| `DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY` | empty | Provider credentials. |
+| `OPENAI_BASE_URL`, `OLLAMA_BASE_URL` | preset default | Custom endpoint. |
+| `RUNEMAX_HOME` | `~/runemaxx` | Parent folder for all projects. |
+| `QFLOW_CWD` | active saved project | Starting working directory. |
+| `QFLOW_AUTO_APPROVE` | `0` | Default for new sessions (`1` = Auto). |
+| `QFLOW_MAX_STEPS` | `40` | Maximum agent steps per turn. |
+| `QFLOW_HTTP_IDLE_TIMEOUT_MS` | `1800000` | Socket idle deadline in milliseconds; `0` disables it. |
+| `QFLOW_LLM_ATTEMPTS` | `3` | Attempts for a stalled or connection-failed LLM call. |
+| `RUNEMAX_THEME` | saved theme, else dark | Force `light` or `dark` at startup. |
+
+## Development
+
+```powershell
+bun run selftest    # offline protocol, retry, approval, and title smoke test
+bun run icon        # regenerate app/assets/maxx-icon.png
+bun run app         # run the native app directly (requires Cargo on PATH)
+bun run agent:mock  # run just the agent with the mock adapter
+```
+
+Headless UI snapshots are useful for checking layout without a display:
 
 ```powershell
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
@@ -101,67 +162,35 @@ cargo build --manifest-path app/Cargo.toml
 $bin = 'target\debug\runemaxx.exe'
 
 & $bin --list-scenes
-& $bin --scene chat --snap target/headless/chat.png --size 1180x760 --settle
-& $bin --scene light --snap target/headless/light.png --settle
-& $bin --scene approval --snap target/headless/approval.png --settle
+& $bin --scene chat --snap target/headless/chat.png --tree target/headless/chat.tree.json --settle
 & $bin --scene approval-light --snap target/headless/approval-light.png --settle
 & $bin --scene failure --snap target/headless/failure.png --settle
-& $bin --scene failure-light --snap target/headless/failure-light.png --settle
-& $bin --scene controls --snap target/headless/controls.png --settle
-& $bin --scene diff --snap target/headless/diff.png --settle
-& $bin --scene chat --tree target/tree.json --settle
-& $bin --scene chat --script app/scripts/compose.json --snap target/composed.png --settle
 ```
 
-`--tree` dumps keys, roles, labels, text and rects, so an agent can assert on the UI without a display. Script events use `t`, `type`, `key`, `tap`, `mark` (see `app/scripts/compose.json`).
+`--tree` dumps keys, roles, labels, text, and rectangles so layout checks can be automated. Script events in `app/scripts/` use `t`, `type`, `key`, `tap`, and `mark`.
 
-## Protocol
+### Architecture
 
-One JSON object per line. Requests expect a response; events are one-way.
-
-```jsonc
-// UI → agent
-{"t":"req","id":7,"method":"prompt","params":{"sessionId":"...","text":"Fix the retry test"}}
-{"t":"res","id":12,"ok":true,"result":{"approved":true,"always":false}} // approval answer
-
-// agent → UI
-{"t":"evt","method":"assistant.delta","params":{"sessionId":"...","id":"...","delta":"I'll "}}
-{"t":"evt","method":"tool.start","params":{"sessionId":"...","id":"...","name":"repo_edit_file","args":{}}}
-{"t":"req","id":12,"method":"approval.request","params":{"tool":"repo_edit_file","reason":"...","preview":"..."}}
+```text
+Rune UI (Rust)  ── NDJSON over stdin/stdout ──  Maxx agent (Bun/TypeScript, qflow)
+  sidebar, chat, gates, diff                     tools, approvals, provider calls
 ```
 
-Methods: `initialize`, `config.set`, `workspace.list/create/select`, `session.new/list/get/delete/setApproval`, `prompt`, `cancel`, `shutdown`; events: `assistant.start/delta/end`, `tool.start/end`, `turn.start/end`, `session.added/updated`, `config.changed`, `workspace.changed`.
-
-## Tools and approvals
-
-| Tool | Side effect | Approval |
-| --- | --- | --- |
-| `repo_read_file`, `repo_list_dir`, `repo_search` | read | automatic |
-| `repo_write_file`, `repo_edit_file` | write | prompt; diff appears in inspector |
-| `repo_shell` | execute | prompt; destructive commands always prompt |
-
-Wire names use underscores because DeepSeek/OpenAI-compatible tool-name validation rejects `.`. The UI renders them with dots.
-
-Paths are confined to the active project under `RUNEMAX_HOME`. Each session has its own approval mode:
-
-- **Ask** — prompt for every write/shell action.
-- **Auto** — routine actions flow; "always allow" is remembered per session and per action.
-- **Locked** — every action prompts, even ones previously allowed.
-
-Destructive shell commands (`rm -rf`, `rmdir /s`, `Remove-Item -Recurse`, `git clean -fdx`, `git reset --hard`, force push, `sudo`, pipe-to-shell, and similar) **always** open a compact gate, in every mode, and cannot be covered by "Always". The gate hides **Always** for those commands. Writes emit before/after text and Rune renders it with `FileDiff::from_texts`.
+The UI and agent are separate processes, so either can be tested independently. The agent owns approval policy and tool execution; the UI renders agent-initiated requests and sends the user's answer back over the same channel. One JSON object per line carries `req`, `res`, and `evt` messages.
 
 ## Roadmap
 
-- MCP tool import/export through qflow's `ToolRegistry` / `QFlowMCPServer`
-- Durable sessions (`SQLiteCheckpointer`) and budgets/tracing for long runs
-- File tree, multi-pane layouts, reusable rune-kit components extracted into a design system
-- Web target via Rune's wasm build
+- MCP tool import/export through qflow's tool registry
+- Durable sessions and budgets for long-running work
+- File tree and multi-pane layouts
+- Web target via Rune's WASM build
 
 ## Layout
 
-```
-agent/       runemaxx agent core, protocol, tools, mock adapter, selftest
-app/src/     Rune UI: bridge.rs, protocol.rs, state.rs, view.rs, main.rs
+```text
+agent/       agent core, protocol, tools, config, selftest
+app/src/     Rune UI: bridge, protocol, state, view, main
+app/assets/  Maxx icon used in-app and as the window icon
 app/scripts/ headless interaction scripts
-vendor/rune/ pinned Rune source for API reference (not a build dependency)
+vendor/rune/ pinned Rune source for API reference
 ```

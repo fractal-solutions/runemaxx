@@ -3,7 +3,7 @@ use rune::{
 };
 use rune_kit::diff::DiffView;
 use rune_kit::markdown::{Markdown, MarkdownStyle};
-use rune_kit::shell::{SplitView, Toolbar};
+use rune_kit::shell::{SidebarToggle, SplitView, Toolbar};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, PaletteSeed, TextArea};
 use serde_json::Value;
 
@@ -88,7 +88,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(composer(s, &k));
 
     let toolbar = Toolbar::new()
-        .leading(brand(s, &k))
         .trailing(
             row().gap(8.0).items_center()
                 .child(status_pill(s, &k))
@@ -115,6 +114,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut split = SplitView::new(main)
         .sidebar(&s.sidebar, |s: &mut State| &mut s.sidebar, sidebar(s, &k))
         .toolbar(toolbar)
+        .sidebar_toggle(SidebarToggle::new().size(ControlSize::Small).in_header())
         .titlebar_inset(cx.titlebar_inset())
         .frame_inset(8.0)
         .toolbar_in_panel();
@@ -122,28 +122,54 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.diff.is_some() {
         split = split.inspector(&s.inspector, |s: &mut State| &mut s.inspector, diff_pane(s, &k));
     }
-    split.build(&k)
+
+    // One brand only, in the title bar beside the sidebar toggle — never a second copy in the
+    // toolbar. Closed sidebars keep a compact mark next to the reopen button.
+    col()
+        .key("app-shell")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .child(split.build(&k))
+        .child(titlebar_brand(s, &k, cx.titlebar_inset()))
+}
+
+fn brand_mark(s: &State, k: &Kit, size: f32) -> El {
+    if let Some(logo) = &s.logo {
+        el().key("brand-mark").size(size, size).radius(size * 0.24)
+            .pixels_fit(logo.pixels(), SurfaceFit::Fit)
+    } else {
+        el().key("brand-mark-fallback").size(size, size).radius(size * 0.24)
+            .fill(k.c.bg_contrast).center()
+            .child(text("M").font(k.ty.ui_medium).color(k.c.text_contrast))
+    }
 }
 
 fn brand(s: &State, k: &Kit) -> El {
-    let mark = if let Some(logo) = &s.logo {
-        el().key("brand-mark").size(34.0, 34.0).radius(8.0)
-            .pixels_fit(logo.pixels(), SurfaceFit::Fit)
-    } else {
-        el().key("brand-mark-fallback").size(34.0, 34.0).radius(8.0)
-            .fill(k.c.bg_contrast).center()
-            .child(text("M").font(k.ty.ui_medium).color(k.c.text_contrast))
-    };
     row()
         .key("brand")
-        .gap(10.0)
+        .gap(8.0)
         .items_center()
-        .child(mark)
+        .child(brand_mark(s, k, 28.0))
         .child(
-            col().gap(1.0)
-                .child(text("Maxx").font(TextStyle::new(17.0, 700.0).tracking(-0.3)).color(ink(k)))
+            col().gap(0.0)
+                .child(text("Maxx").font(TextStyle::new(15.0, 700.0).tracking(-0.3)).color(ink(k)))
                 .child(text("AGENTIC STUDIO").font(label(k)).color(dim(k))),
         )
+}
+
+/// The title bar's leading brand. It follows the sidebar toggle instead of duplicating the logo
+/// in the toolbar: full wordmark while the sidebar is open, icon-only when it is hidden.
+fn titlebar_brand(s: &State, k: &Kit, inset: f32) -> El {
+    let brand = if s.sidebar.is_open() {
+        brand(s, k).key("titlebar-brand").absolute(10.0, 9.0)
+    } else {
+        let toggle_left = if inset > 0.0 { inset + 8.0 } else { 12.0 };
+        brand_mark(s, k, 26.0)
+            .key("titlebar-mark")
+            .absolute(toggle_left + 28.0, 15.0)
+    };
+    brand.window_drag().raise()
 }
 
 fn status_text(s: &State) -> String {
@@ -258,7 +284,7 @@ fn sidebar(s: &State, k: &Kit) -> El {
         .gap(12.0)
         .fill(k.c.layer_01)
         .border(1.0, k.c.border_base)
-        .child(brand(s, k))
+        .child(el().key("sidebar-title-gap").h(6.0))
         .child(
             row().key("sessions-caption").w_full().items_center()
                 .child(text("SESSIONS").font(label(k)).color(dim(k)))
@@ -323,12 +349,13 @@ fn session_row(session: &SessionMeta, selected: bool, k: &Kit) -> El {
 }
 
 fn project_panel(s: &State, k: &Kit) -> El {
+    const SHOWN: usize = 5;
     let mut list = col().key("project-list").w_full().gap(4.0);
-    for project in s.projects.iter().take(6) {
+    for project in s.projects.iter().take(SHOWN) {
         let path = project.path.clone();
         let active = path == s.cwd;
         list = list.child(
-            Button::new(project.name.clone())
+            Button::new(if active { format!("•  {}", project.name) } else { project.name.clone() })
                 .control_size(ControlSize::Small)
                 .variant(if active { ButtonVariant::Contrast } else { ButtonVariant::Ghost })
                 .on_press(move |s: &mut State| select_project(s, path.clone()))
@@ -338,24 +365,41 @@ fn project_panel(s: &State, k: &Kit) -> El {
         );
     }
     if s.projects.is_empty() {
-        list = list.child(text("No projects yet").font(k.ty.small).color(soft(k)));
+        list = list.child(
+            text("No folders yet — create one below to start a project.")
+                .font(k.ty.small).color(soft(k)).w_full().wrap().max_lines(2),
+        );
+    } else if s.projects.len() > SHOWN {
+        list = list.child(
+            text(format!("+ {} more in MAXX home", s.projects.len() - SHOWN))
+                .font(k.ty.small).color(dim(k)).w_full(),
+        );
     }
     col()
         .key("project-panel")
         .w_full()
-        .gap(8.0)
+        .gap(7.0)
         .padding(10.0)
         .radius(8.0)
         .fill(k.c.layer_02)
         .border(1.0, k.c.border_base)
-        .child(text("PROJECTS").font(label(k)).color(dim(k)))
+        .child(
+            row().key("project-caption").w_full().items_center()
+                .child(text("PROJECTS").font(label(k)).color(dim(k)))
+                .child(row().grow(1.0))
+                .child(text(format!("{:02}", s.projects.len())).font(k.ty.small).color(soft(k))),
+        )
+        .child(
+            text("Folders in MAXX home · select one to work in it.")
+                .font(k.ty.small).color(dim(k)).w_full().min_w(0.0).wrap().max_lines(2),
+        )
         .child(list)
         .child(
-            row().w_full().gap(6.0)
+            row().key("project-create").w_full().gap(6.0)
                 .child(
                     TextArea::new(&s.new_project_edit)
-                        .label("New project")
-                        .placeholder("folder name")
+                        .label("New folder")
+                        .placeholder("e.g. web-app")
                         .plain()
                         .width(None)
                         .rows(1)
@@ -367,13 +411,13 @@ fn project_panel(s: &State, k: &Kit) -> El {
                         .shrink(),
                 )
                 .child(
-                    Button::new("+")
+                    Button::new("Create")
                         .control_size(ControlSize::Small)
                         .variant(ButtonVariant::Contrast)
                         .on_press(create_project)
                         .build(k)
                         .key("create-project")
-                        .w(30.0),
+                        .w(58.0),
                 ),
         )
 }
@@ -692,7 +736,8 @@ fn approvals(s: &State, k: &Kit) -> El {
     if s.approvals.is_empty() {
         return el_none();
     }
-    let mut list = col().key("approvals").w_full().min_w(0.0).gap(6.0);
+    // Same width as the diagnostics card, so gates and errors line up in the centre column.
+    let mut list = col().key("approvals").w_full().min_w(0.0).max_w(760.0).gap(6.0);
 
     for (index, approval) in s.approvals.iter().enumerate() {
         let danger_gate = approval.dangerous;
@@ -743,8 +788,8 @@ fn approvals(s: &State, k: &Kit) -> El {
                 ),
         );
     }
-    row().key("approvals-dock").w_full().min_w(0.0).justify_center().px(20.0)
-        .child(list.w_full())
+    row().key("approvals-dock").w_full().min_w(0.0).justify_center().px(20.0).pb(8.0)
+        .child(list)
 }
 
 fn diagnostics(s: &State, k: &Kit) -> El {
@@ -752,7 +797,7 @@ fn diagnostics(s: &State, k: &Kit) -> El {
         return el_none();
     }
     let latest = s.diagnostics.last().cloned().unwrap_or_default();
-    row().key("diagnostics-dock").w_full().min_w(0.0).justify_center().px(20.0).child(
+    row().key("diagnostics-dock").w_full().min_w(0.0).justify_center().px(20.0).pb(8.0).child(
         col().key("diagnostics").w_full().min_w(0.0).max_w(760.0)
             .padding(10.0).gap(6.0)
             .radius(8.0)

@@ -4,6 +4,7 @@ import { mkdtempSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { sessionTitle } from './titles';
 
 const root = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
 const tempHome = mkdtempSync(join(tmpdir(), 'runemaxx-selftest-'));
@@ -93,6 +94,16 @@ function resetLog(): void {
 }
 
 try {
+  for (const [input, expected] of [
+    ['Inspect package.json and report back.', 'Inspect package.json'],
+    ['Please fix the offline timeout in agent/http.ts and report back.', 'Fix offline timeout'],
+    ['the maxx agentic studio and logo should be at the hide sidebar button area', 'Maxx agentic studio'],
+    ['permission required card is a bit too offset to the left align it with diagnostics card', 'Permission required card'],
+  ]) {
+    const actual = sessionTitle(input);
+    if (actual !== expected) throw new Error(`session title: expected "${expected}", got "${actual}"`);
+  }
+
   const init = await request('initialize');
   if (!init.tools.some((t: any) => t.name === 'repo_read_file')) throw new Error('repo_read_file tool missing');
   if (init.config.maxxHome !== maxxHome) throw new Error('RUNEMAX_HOME was not applied');
@@ -110,6 +121,11 @@ try {
   const readToolEnd = events.find(e => e.method === 'tool.end' && e.params.name === 'repo_read_file');
   if (!readToolEnd || readToolEnd.params.error) throw new Error('repo_read_file did not execute');
   if (readToolEnd.params.result?.path !== 'package.json') throw new Error('unexpected read_file result');
+  const titled = await request('session.get', { id: session.id });
+  if (titled.title !== sessionTitle('Inspect package.json and report back.')) {
+    throw new Error(`session title was not generated: ${titled.title}`);
+  }
+  if (titled.title.length > 28) throw new Error(`session title will not fit: ${titled.title}`);
 
   resetLog();
   const replay = await request('session.retry', { sessionId: session.id });

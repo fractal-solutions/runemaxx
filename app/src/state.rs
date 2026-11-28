@@ -592,7 +592,17 @@ pub fn apply_response(
         }
         "workspace.list" | "workspace.create" | "workspace.select" => {
             apply_workspace(state, result);
-            state.status = if method == "workspace.list" { "Projects synced".into() } else { "Workspace ready".into() };
+            state.status = match method {
+                "workspace.create" => format!(
+                    "Created project folder · {} — now working in it.",
+                    result.get("name").and_then(Value::as_str).unwrap_or("project")
+                ),
+                "workspace.select" => format!(
+                    "Working in project · {}",
+                    result.get("cwd").and_then(Value::as_str).unwrap_or(&state.cwd)
+                ),
+                _ => "Projects synced".into(),
+            };
         }
         "session.list" => {
             if let Some(list) = result.as_array() {
@@ -822,7 +832,7 @@ pub fn create_project(state: &mut State) {
         return;
     }
     state.new_project_edit = TextEdit::new("");
-    state.status = format!("Creating project · {name}");
+    state.status = format!("Creating project folder · {name}");
     if let Some(bridge) = bridge(state) {
         bridge.request("workspace.create", json!({ "name": name }));
     }
