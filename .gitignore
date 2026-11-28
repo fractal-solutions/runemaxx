@@ -1,5 +1,6 @@
 /target/
 /app/target/
+/dist/
 *.log
 node_modules/
 vendor/rune/

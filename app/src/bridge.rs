@@ -1,6 +1,8 @@
 use std::{
     collections::HashMap,
+    fs,
     io::{BufRead, BufReader, BufWriter, Write},
+    path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -16,6 +18,96 @@ use crate::{
     state::{apply_event, apply_response, apply_server_request, push_diagnostic, State},
 };
 
+/// Folder containing the running executable. Release bundles keep the compiled
+/// agent next to it; development builds fall back to the source tree.
+fn app_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// User config lives beside `settings.json`, so a release never writes into
+/// Program Files or a read-only app bundle.
+fn user_config_dir() -> PathBuf {
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    home.join(".runemaxx")
+}
+
+fn find_env_example(app_dir: &Path) -> Option<PathBuf> {
+    app_dir
+        .ancestors()
+        .take(4)
+        .map(|dir| dir.join(".env.example"))
+        .find(|path| path.is_file())
+}
+
+fn ensure_env_file(config_dir: &Path, app_dir: &Path) {
+    let env_path = config_dir.join(".env");
+    if env_path.exists() {
+        return;
+    }
+    let Some(example) = find_env_example(app_dir) else {
+        return;
+    };
+    let Ok(contents) = fs::read_to_string(example) else {
+        return;
+    };
+    if fs::create_dir_all(config_dir).is_ok() {
+        let _ = fs::write(env_path, contents);
+    }
+}
+
+enum AgentLaunch {
+    /// `bun run <path>` — source checkouts and explicit TS/JS overrides.
+    Bun(PathBuf),
+    /// Standalone compiled executable — release bundles.
+    Native(PathBuf),
+}
+
+impl AgentLaunch {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Bun(path) | Self::Native(path) => path,
+        }
+    }
+}
+
+fn needs_bun(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|ext| ext.to_str()),
+        Some("ts" | "js" | "mjs" | "cjs")
+    )
+}
+
+fn resolve_agent(app_dir: &Path) -> Result<AgentLaunch, String> {
+    if let Some(raw) = std::env::var_os("QFLOW_AGENT") {
+        let path = PathBuf::from(raw);
+        if path.as_os_str().is_empty() {
+            return Err("QFLOW_AGENT is set but empty".into());
+        }
+        if !path.is_file() {
+            return Err(format!("QFLOW_AGENT does not exist: {}", path.display()));
+        }
+        return Ok(if needs_bun(&path) {
+            AgentLaunch::Bun(path)
+        } else {
+            AgentLaunch::Native(path)
+        });
+    }
+
+    let bundled = app_dir.join(if cfg!(windows) { "maxx-agent.exe" } else { "maxx-agent" });
+    if bundled.is_file() {
+        return Ok(AgentLaunch::Native(bundled));
+    }
+
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../agent/main.ts");
+    Ok(AgentLaunch::Bun(source))
+}
+
 /// Owns the Bun/qflow child process and its newline-delimited JSON channel.
 /// All process I/O happens on worker threads; the UI only sees `AppHandle` updates.
 #[derive(Clone)]
@@ -29,20 +121,36 @@ pub struct Bridge {
 
 impl Bridge {
     pub fn start(handle: AppHandle<State>) -> Result<Self, String> {
-        let manifest = env!("CARGO_MANIFEST_DIR");
-        let default_agent = format!("{manifest}/../agent/main.ts");
-        let agent = std::env::var("QFLOW_AGENT").unwrap_or(default_agent);
+        let app_dir = app_dir();
+        let launch = resolve_agent(&app_dir)?;
+        let config_dir = user_config_dir();
+        let native = matches!(&launch, AgentLaunch::Native(_));
+        if native {
+            ensure_env_file(&config_dir, &app_dir);
+        }
 
         // The child inherits RUNEMAX_HOME / QFLOW_CWD from the launcher. Do not invent a
         // QFLOW_CWD here: that would override the MAXX home folder the user selected.
-        let mut child = Command::new("bun")
-            .arg("run")
-            .arg(&agent)
+        let shown = launch.path().display().to_string();
+        let mut command = match launch {
+            AgentLaunch::Bun(path) => {
+                let mut command = Command::new("bun");
+                command.arg("run").arg(path);
+                command
+            }
+            AgentLaunch::Native(path) => {
+                let mut command = Command::new(path);
+                // Bun's compiled executables autoload `.env` from their working directory.
+                command.current_dir(config_dir);
+                command
+            }
+        };
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|error| format!("Cannot start `bun run {agent}`: {error}"))?;
+            .map_err(|error| format!("Cannot start agent `{shown}`: {error}"))?;
 
         let stdin = child.stdin.take().ok_or("agent stdin is not piped")?;
         let stdout = child.stdout.take().ok_or("agent stdout is not piped")?;

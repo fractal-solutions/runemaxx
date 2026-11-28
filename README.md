@@ -12,6 +12,20 @@ Maxx pairs a Bun/qflow agent core with a fast Rune GPU interface. It can inspect
 
 > **Early release:** Maxx is in active development. Start in mock mode to explore the UI, then connect DeepSeek, OpenAI, OpenRouter, Anthropic, or a local Ollama model.
 
+## Download
+
+Grab the archive for your platform from **GitHub → Releases**:
+
+| Platform | Archive | Run |
+| --- | --- | --- |
+| Windows x64 | `Maxx-<version>-windows-x64.zip` | `Maxx.exe` |
+| macOS arm64 | `Maxx-<version>-macos-arm64.tar.gz` | `Maxx` |
+| Linux x64 | `Maxx-<version>-linux-x64.tar.gz` | `maxx` |
+
+Each archive contains the Rune app and a compiled `maxx-agent` executable, so Bun and Rust are **not** required. On first run, Maxx copies `.env.example` to `~/.runemaxx/.env` and starts in mock mode. Edit that file to connect a real provider. Provider and UI settings still persist in `~/.runemaxx/settings.json`.
+
+Prefer a specific agent build? Set `QFLOW_AGENT` to its path; point it at a `.ts` file to run it through Bun, or at an executable to launch it directly.
+
 ## Highlights
 
 - **Streaming chat** with readable tool calls and no raw JSON in the conversation.
@@ -26,13 +40,13 @@ Maxx pairs a Bun/qflow agent core with a fast Rune GPU interface. It can inspect
 
 ## Get started
 
-### Requirements
+### Requirements for building from source
 
 - [Bun](https://bun.sh) 1.x
 - Rust 1.99.1 with MSVC build tools on Windows
 - An API key for a hosted provider, **or** Ollama, **or** mock mode
 
-The first launch creates `.env` from `.env.example`, makes sure Cargo is on `PATH`, and opens the app with the mock adapter. No key is needed:
+The prebuilt archives have no Bun or Rust requirement. For a source checkout, the first launch creates `.env` from `.env.example`, makes sure Cargo is on `PATH`, and opens the app with the mock adapter. No key is needed:
 
 ```powershell
 bun run start

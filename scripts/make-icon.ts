@@ -1,5 +1,5 @@
 /**
- * Renders app/assets/maxx-icon.png without any native image dependency.
+ * Renders app/assets/maxx-icon.png and maxx-icon.ico without native image deps.
  * A small 5x7 monospace alphabet keeps the wordmark exact at taskbar sizes.
  * Run with `bun run icon`.
  */
@@ -129,7 +129,30 @@ const png = concat([
   chunk('IEND', new Uint8Array()),
 ]);
 
-const out = fileURLToPath(new URL('../app/assets/maxx-icon.png', import.meta.url));
-mkdirSync(fileURLToPath(new URL('../app/assets/', import.meta.url)), { recursive: true });
-writeFileSync(out, png);
-console.log(`[icon] wrote ${out} (${SIZE}x${SIZE}, ${png.length} bytes)`);
+const assets = fileURLToPath(new URL('../app/assets/', import.meta.url));
+mkdirSync(assets, { recursive: true });
+
+const pngPath = fileURLToPath(new URL('../app/assets/maxx-icon.png', import.meta.url));
+writeFileSync(pngPath, png);
+
+// ICO directory entry 0 points at the same PNG payload (supported since Vista).
+// This gives the compiled Windows agent an Explorer/taskbar icon without a converter.
+const ico = new Uint8Array(6 + 16 + png.length);
+const icoView = new DataView(ico.buffer);
+icoView.setUint16(0, 0, true); // reserved
+icoView.setUint16(2, 1, true); // icon type
+icoView.setUint16(4, 1, true); // one image
+ico[6] = 0; // 256 px
+ico[7] = 0;
+ico[8] = 0; // 256 colors
+ico[9] = 0; // reserved
+icoView.setUint16(10, 1, true); // planes
+icoView.setUint16(12, 32, true); // bits per pixel
+icoView.setUint32(14, png.length, true);
+icoView.setUint32(18, 22, true); // image offset
+ico.set(png, 22);
+
+const icoPath = fileURLToPath(new URL('../app/assets/maxx-icon.ico', import.meta.url));
+writeFileSync(icoPath, ico);
+console.log(`[icon] wrote ${pngPath} (${SIZE}x${SIZE}, ${png.length} bytes)`);
+console.log(`[icon] wrote ${icoPath} (${ico.length} bytes)`);
