@@ -5,7 +5,7 @@ import { mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Database } from 'bun:sqlite';
-import { sessionTitle } from './titles';
+import { contextTitle, sessionTitle } from './titles';
 import { createToolRegistry } from './tools';
 
 const root = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
@@ -97,6 +97,25 @@ function waitFor(method: string, timeoutMs = 15000): Promise<any> {
     const timeout = setTimeout(() => {
       clearInterval(timer);
       reject(new Error(`Timed out waiting for ${method}`));
+    }, timeoutMs);
+  });
+}
+
+function waitForWhere(method: string, predicate: (params: any) => boolean, timeoutMs = 15000): Promise<any> {
+  const found = events.find(event => event.method === method && predicate(event.params));
+  if (found) return Promise.resolve(found.params);
+  return new Promise((resolve, reject) => {
+    const timer = setInterval(() => {
+      const hit = events.find(event => event.method === method && predicate(event.params));
+      if (hit) {
+        clearInterval(timer);
+        clearTimeout(timeout);
+        resolve(hit.params);
+      }
+    }, 25);
+    const timeout = setTimeout(() => {
+      clearInterval(timer);
+      reject(new Error(`Timed out waiting for ${method} matching predicate`));
     }, timeoutMs);
   });
 }
@@ -211,10 +230,17 @@ try {
   const readToolEnd = events.find(e => e.method === 'tool.end' && e.params.name === 'repo_read_file');
   if (!readToolEnd || readToolEnd.params.error) throw new Error('repo_read_file did not execute');
   if (readToolEnd.params.result?.path !== 'package.json') throw new Error('unexpected read_file result');
+  const fallbackTitle = sessionTitle('Inspect package.json and report back.');
+  const expectedTitle = contextTitle({
+    prompt: 'Inspect package.json and report back.',
+    answer: 'Done. I inspected the workspace; the agent bridge and its tool loop are wired correctly.',
+    tools: ['repo_read_file'],
+  });
+  if (expectedTitle === fallbackTitle) throw new Error('context title is still the prompt extract');
+  await waitForWhere('session.updated', params => params.id === session.id && params.title === expectedTitle);
   const titled = await request('session.get', { id: session.id });
-  if (titled.title !== sessionTitle('Inspect package.json and report back.')) {
-    throw new Error(`session title was not generated: ${titled.title}`);
-  }
+  if (titled.title !== expectedTitle) throw new Error(`session title was not context-based: ${titled.title}`);
+  if (titled.title === fallbackTitle) throw new Error('sidebar still shows the prompt-derived title');
   if (titled.title.length > 28) throw new Error(`session title will not fit: ${titled.title}`);
 
   resetLog();

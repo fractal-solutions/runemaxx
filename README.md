@@ -16,7 +16,7 @@ Maxx pairs a Bun/qflow agent core with a fast Rune GPU interface. It can inspect
 
 - **Streaming chat** with readable tool calls and no raw JSON in the conversation.
 - **Project workspaces** under one MAXX folder; switch, ZIP-export, and typed-confirm delete from the sidebar.
-- **Session titles** generated from your first request, so the sidebar stays scannable.
+- **Context-aware session titles** based on the result of the first turn, so the sidebar stays scannable.
 - **Per-session approval modes** — Ask, Auto, and Locked — with destructive commands always gated.
 - **36 qflow tools** for repository work, keyless web search, SQLite, browser/UI testing, verification, and checkpoints.
 - **Built-in diff viewer** for file writes and edits.
@@ -75,7 +75,7 @@ The active folder is shown in the **PROJECT** strip above the chat. Maxx confine
 
 ### Sessions
 
-Use **+ New session** to start a fresh conversation. Maxx gives it a short title from the first request’s first sensible clause, such as “Fix offline timeout” or “Maxx agentic studio”. Session rows also show whether a turn is running and the session’s approval mode.
+Use **+ New session** to start a fresh conversation. Maxx assigns a safe fallback immediately, then replaces it after the first turn with a short title based on the actual request, assistant result, and tools used — for example “Agent bridge” or “SQLite migration status”. If title generation is unavailable, it uses a deterministic context fallback. Session rows also show whether a turn is running and the session’s approval mode.
 
 ### Approvals
 

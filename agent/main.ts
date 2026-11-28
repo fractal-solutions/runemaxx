@@ -5,6 +5,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { AsyncFlow } from '@fractal-solutions/qflow';
+import { LLMNode } from '@fractal-solutions/qflow/llm';
 import {
   PROVIDERS,
   configFromEnv,
@@ -12,6 +13,7 @@ import {
   insideDirectory,
   listProjects,
   providerById,
+  llmOptions,
   publicConfig,
   saveSettings,
   setMaxxHome,
@@ -21,7 +23,7 @@ import { installHttpIdleTimeout } from './http';
 import { deleteProject, exportProjectZip, requireProject } from './projects';
 import { Channel, errorKind, errorMessage } from './protocol';
 import { createToolRegistry, type ApprovalMode, type ApprovalResponse } from './tools';
-import { sessionTitle } from './titles';
+import { cleanGeneratedTitle, contextTitle, sessionTitle, titlePrompt, type SessionTitleContext } from './titles';
 import { CodingAgentNode, createLLM } from './agent';
 
 const channel = new Channel(line => process.stdout.write(`${line}\n`));
@@ -51,6 +53,9 @@ interface Session {
   approvalMode: ApprovalMode;
   /** Per-session "always allow" keys; never used for destructive shell commands. */
   allowed: Set<string>;
+  /** Guards against a late title result overwriting a newer session's title. */
+  titleToken: number;
+  titlePending: boolean;
 }
 
 const sessions = new Map<string, Session>();
@@ -87,6 +92,7 @@ const registry = createToolRegistry({
     if (!session) throw new Error(`Unknown session: ${sessionId}`);
     session.llmMessages = structuredClone(payload.llmMessages ?? []);
     session.display = structuredClone(payload.display ?? []);
+    session.titlePending = false;
     // Replay indices no longer describe this transcript; require a fresh turn before Retry.
     lastTurns.delete(session.id);
     session.updatedAt = Date.now();
@@ -121,6 +127,8 @@ function newSession(): Session {
     running: false,
     approvalMode: config.autoApprove ? 'auto' : 'ask',
     allowed: new Set<string>(),
+    titleToken: 0,
+    titlePending: false,
   };
   sessions.set(id, session);
   return session;
@@ -139,6 +147,7 @@ function sessionMeta(session: Session) {
     updatedAt: session.updatedAt,
     running: session.running,
     approvalMode: session.approvalMode,
+    titlePending: session.titlePending,
     preview: session.display.at(-1)?.text.slice(0, 80) ?? '',
   };
 }
@@ -198,6 +207,34 @@ async function commitConfig() {
   channel.event('workspace.changed', await workspacePayload());
 }
 
+/** Replace the fallback title with one based on what actually happened in the turn. */
+async function finalizeSessionTitle(session: Session, context: SessionTitleContext, token: number): Promise<void> {
+  let proposed = '';
+  if (!config.mock) {
+    try {
+      // One attempt: title generation is a best-effort extra call, not a user turn.
+      const llm = new LLMNode({ ...llmOptions(config), stream: false, maxRetries: 1, wait: 0 });
+      llm.setParams({
+        messages: [
+          { role: 'system', content: 'You name coding sessions. Follow the user instructions exactly.' },
+          { role: 'user', content: titlePrompt(context) },
+        ],
+        signal: AbortSignal.timeout(8000),
+      });
+      const result = await llm.runAsync({}, {});
+      proposed = cleanGeneratedTitle(String(result?.text ?? ''));
+    } catch (error) {
+      process.stderr.write(`[runemaxx] title generation failed, using context fallback: ${errorMessage(error)}\n`);
+    }
+  }
+  if (!proposed) proposed = contextTitle(context);
+  if (session.titleToken !== token) return;
+  session.title = proposed;
+  session.titlePending = false;
+  session.updatedAt = Date.now();
+  channel.event('session.updated', sessionMeta(session));
+}
+
 /** Start or replay a turn. Replay rewinds the session to before the same user message. */
 async function startTurn(session: Session, text: string, replay: boolean) {
   if (session.running) throw new Error('This session is already running. Stop it first.');
@@ -211,8 +248,12 @@ async function startTurn(session: Session, text: string, replay: boolean) {
     session.display.length = prior.displayStart;
   }
 
+  // Keep the token if a previous attempt failed before the title was finalized.
+  let titleToken = session.titlePending && session.titleToken > 0 ? session.titleToken : 0;
   if (session.title === 'New session' && !replay) {
     session.title = sessionTitle(clean);
+    titleToken = ++session.titleToken;
+    session.titlePending = true;
   }
 
   const llmStart = session.llmMessages.length;
@@ -237,6 +278,15 @@ async function startTurn(session: Session, text: string, replay: boolean) {
     try {
       const answer = await new AsyncFlow(node).runAsync({});
       emit('turn.end', { sessionId: session.id, ok: true, kind: 'ok', text: answer ?? '' });
+      if (titleToken > 0) {
+        void finalizeSessionTitle(session, {
+          prompt: clean,
+          answer: answer ?? '',
+          tools: session.display.slice(displayStart + 1)
+            .filter(message => message.role === 'tool')
+            .map(message => message.name ?? ''),
+        }, titleToken);
+      }
     } catch (error) {
       const kind = errorKind(error);
       const message = errorMessage(error);
