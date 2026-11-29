@@ -39,12 +39,13 @@ These match the current GitHub Release assets.
 
 - This installs a **desktop GUI app**, not a CLI coding agent.
 - If `postinstall` scripts are disabled (`--ignore-scripts`), the binary will not be downloaded. Reinstall with scripts enabled or download a release manually.
+- **Bun global installs** may block postinstall scripts. If `maxxcode` says the binary is missing, run `bun pm -g trust maxxcode && bun add -g maxxcode` (or run `node <global-maxxcode>/lib/install.js` manually).
 - If download fails, check [Releases](https://github.com/fractal-solutions/runemaxx/releases) and install manually.
 - Release integrity checksums are recommended for future hardening; the current installer downloads directly from the GitHub release asset.
 
 ## Publishing
 
-The npm package version must match the Maxx release tag (`npm/package.json` version `0.1.2` corresponds to GitHub Release tag `v0.1.2`). The installer downloads `Maxx-v<version>-<platform>.<ext>` from [GitHub Releases](https://github.com/fractal-solutions/runemaxx/releases), so publish the app release first.
+By default, the npm package version should match the Maxx release tag (`npm/package.json` version `X.Y.Z` downloads `Maxx-vX.Y.Z-...`). If you need to publish an npm-only fix without a new app release, set `"releaseTag": "vX.Y.Z"` in `npm/package.json` to point the installer at an existing GitHub Release. The installer downloads `Maxx-v<version>-<platform>.<ext>` from [GitHub Releases](https://github.com/fractal-solutions/runemaxx/releases), so the target app release must exist first.
 
 ### GitHub Actions (recommended)
 

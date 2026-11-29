@@ -30,7 +30,7 @@ Run it with:
 maxxcode
 ```
 
-Supported npm install platforms: `win32/x64`, `darwin/arm64`, `linux/x64`. This installs the **desktop GUI app** (not a CLI agent); `maxx-agent` is bundled internally. If `postinstall` scripts are disabled, reinstall with scripts enabled or download a release archive manually.
+Supported npm install platforms: `win32/x64`, `darwin/arm64`, `linux/x64`. This installs the **desktop GUI app** (not a CLI agent); `maxx-agent` is bundled internally. If postinstall scripts are disabled/blocked (e.g. Bun global trust), run `bun pm -g trust maxxcode && bun add -g maxxcode`, or reinstall with scripts enabled / download a release archive manually.
 
 ### Release archives
 

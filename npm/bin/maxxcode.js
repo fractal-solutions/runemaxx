@@ -9,8 +9,14 @@ const vendorDir = path.join(__dirname, '..', 'vendor', 'Maxx');
 const bin = path.join(vendorDir, process.platform === 'win32' ? 'runemaxx.exe' : 'runemaxx');
 
 if (!existsSync(bin)) {
-  console.error('[maxxcode] Maxx binary not found. Try reinstalling: npm install maxxcode');
+  const installScript = path.join(__dirname, '..', 'lib', 'install.js');
+  console.error('[maxxcode] Maxx binary not found.');
   console.error(`[maxxcode] Expected: ${bin}`);
+  console.error('[maxxcode] The release binary may not have been downloaded (postinstall may have been blocked).');
+  console.error('[maxxcode] Fix:');
+  console.error('  - npm:  npm install -g maxxcode');
+  console.error('  - bun:  bun pm -g trust maxxcode && bun add -g maxxcode');
+  console.error(`  - manual: node "${installScript}"`);
   process.exit(1);
 }
 

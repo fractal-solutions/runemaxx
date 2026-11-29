@@ -12,7 +12,7 @@ const pkg = JSON.parse(await fs.readFile(pkgPath, 'utf8'));
 
 const REPO = 'fractal-solutions/runemaxx';
 const VERSION = pkg.version;
-const TAG = `v${VERSION}`;
+const TAG = pkg.releaseTag || `v${VERSION}`;
 
 function assetFor(platform, arch) {
   if (platform === 'win32' && arch === 'x64') return { name: `Maxx-${TAG}-windows-x64.zip`, ext: 'zip', bin: 'runemaxx.exe', agent: 'maxx-agent.exe' };
