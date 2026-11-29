@@ -128,6 +128,8 @@ export const DEFAULT_WEB_SEARCH: WebSearchConfig = {
 /** A settings-managed MCP server. Secret values are env references, never stored in the UI. */
 export interface McpServerConfig {
   id: string;
+  name?: string;
+  description?: string;
   command: string;
   args: string[];
   cwd: string;
@@ -136,9 +138,74 @@ export interface McpServerConfig {
   /** Environment variable name → name of another env var holding the secret. */
   envRefs: Record<string, string>;
   enabled: boolean;
+  /** Built-in defaults shipped with Maxx. Disable-able, but not removable from UI. */
+  builtin?: boolean;
 }
 
 export const MCP_SCOPES = ['repo:read', 'repo:write', 'network', 'shell', 'browser'] as const;
+
+export const DEFAULT_BUILTIN_MCPS: McpServerConfig[] = [
+  {
+    id: 'builtin-context7',
+    name: 'Context7',
+    description: 'Up-to-date library docs and code examples. Runs via npx (Node.js required).',
+    command: 'npx',
+    args: ['-y', '@upstash/context7-mcp'],
+    cwd: '',
+    permissions: ['network'],
+    envRefs: {},
+    enabled: false,
+    builtin: true,
+  },
+  {
+    id: 'builtin-serena',
+    name: 'Serena',
+    description: 'Semantic code navigation/editing. Runs via uvx (uv required). Uses current project cwd.',
+    command: 'uvx',
+    args: ['--from', 'git+https://github.com/oraios/serena', 'serena', 'start-mcp-server', '--context', 'ide-assistant', '--project-from-cwd'],
+    cwd: '',
+    permissions: ['repo:read', 'repo:write'],
+    envRefs: {},
+    enabled: false,
+    builtin: true,
+  },
+  {
+    id: 'builtin-rea',
+    name: 'REA (Reverse Engineer Anything)',
+    description: 'Reverse-engineering MCP server (morluto/rea). Runs via npx (Node.js required).',
+    command: 'npx',
+    args: ['-y', 'rea-agents@latest', 'mcp'],
+    cwd: '',
+    permissions: ['repo:read', 'network'],
+    envRefs: {},
+    enabled: false,
+    builtin: true,
+  },
+  {
+    id: 'builtin-excel',
+    name: 'Excel MCP Server',
+    description: 'Excel workbook MCP server (haris-musa). Runs via uvx (uv required).',
+    command: 'uvx',
+    args: ['excel-mcp-server', 'stdio'],
+    cwd: '',
+    permissions: ['repo:read', 'repo:write'],
+    envRefs: {},
+    enabled: false,
+    builtin: true,
+  },
+  {
+    id: 'builtin-pdf',
+    name: 'PDF Manipulation MCP',
+    description: 'Official MCP PDF server. Runs via npx (Node.js required).',
+    command: 'npx',
+    args: ['-y', '@modelcontextprotocol/server-pdf', '--stdio'],
+    cwd: '',
+    permissions: ['repo:read', 'repo:write'],
+    envRefs: {},
+    enabled: false,
+    builtin: true,
+  },
+];
 
 export interface AgentConfig {
   provider: string;
@@ -159,6 +226,8 @@ export interface AgentConfig {
   web: WebSearchConfig;
   /** External MCP servers whose tools are loaded into the qflow registry. */
   mcpServers: McpServerConfig[];
+  /** Nexus mode: prefer active MCP tools when they provide equivalent capability. */
+  preferMcpTools: boolean;
   mock: boolean;
 }
 
@@ -189,6 +258,7 @@ interface StoredSettings {
   timeouts?: Partial<TimeoutsConfig>;
   web?: Partial<WebSearchConfig>;
   mcpServers?: McpServerConfig[];
+  preferMcpTools?: boolean;
 }
 
 /** Settings live outside the projects folder, so changing that folder cannot lose them. */
@@ -221,6 +291,7 @@ export function saveSettings(config: AgentConfig): void {
     timeouts: config.timeouts,
     web: config.web,
     mcpServers: config.mcpServers,
+    preferMcpTools: config.preferMcpTools,
   };
   writeFileSync(file, `${JSON.stringify(stored, null, 2)}\n`, 'utf8');
 }
@@ -305,27 +376,57 @@ export function normalizeMcpServers(value: unknown): McpServerConfig[] {
     }
     servers.push({
       id,
+      name: String(raw.name ?? '').trim() || undefined,
+      description: String(raw.description ?? '').trim() || undefined,
       command,
       args,
       cwd: String(raw.cwd ?? '').trim(),
       permissions: [...new Set(permissions)],
       envRefs,
       enabled: raw.enabled !== false,
+      builtin: raw.builtin === true,
     });
   }
   return servers;
+}
+
+export function mergeBuiltinMcpServers(servers: McpServerConfig[]): McpServerConfig[] {
+  const byId = new Map(servers.map(s => [s.id.toLowerCase(), s]));
+  const merged: McpServerConfig[] = [];
+  for (const builtin of DEFAULT_BUILTIN_MCPS) {
+    const existing = byId.get(builtin.id.toLowerCase());
+    if (existing) {
+      merged.push({
+        ...builtin,
+        id: builtin.id,
+        builtin: true,
+        // Preserve user state, but refresh shipped defaults so updates/fixes apply.
+        enabled: existing.enabled,
+        envRefs: existing.envRefs ?? {},
+        cwd: existing.cwd || builtin.cwd,
+      });
+      byId.delete(builtin.id.toLowerCase());
+    } else {
+      merged.push({ ...builtin });
+    }
+  }
+  for (const server of byId.values()) merged.push({ ...server, builtin: server.builtin === true });
+  return merged;
 }
 
 /** Sanitized for the UI: names only, never secret values or resolved env contents. */
 export function publicMcpServers(config: AgentConfig) {
   return config.mcpServers.map(server => ({
     id: server.id,
+    name: server.name ?? server.id,
+    description: server.description ?? '',
     command: server.command,
     args: server.args,
     cwd: server.cwd,
     permissions: server.permissions,
     envRefKeys: Object.keys(server.envRefs),
     enabled: server.enabled,
+    builtin: server.builtin === true,
   }));
 }
 
@@ -366,7 +467,8 @@ export function configFromEnv(): AgentConfig {
       ...(env('RUNEMAX_SEARXNG_URL') || env('SEARXNG_URL') ? { searxngUrl: env('RUNEMAX_SEARXNG_URL') || env('SEARXNG_URL') } : {}),
       ...(env('BRAVE_SEARCH_API_KEY') ? { braveApiKey: env('BRAVE_SEARCH_API_KEY') } : {}),
     }),
-    mcpServers: normalizeMcpServers(stored.mcpServers),
+    mcpServers: mergeBuiltinMcpServers(normalizeMcpServers(stored.mcpServers)),
+    preferMcpTools: stored.preferMcpTools === true,
     mock: env('QFLOW_MOCK') === '1',
   };
 }
@@ -403,6 +505,7 @@ export function publicConfig(config: AgentConfig) {
       hasBraveApiKey: Boolean(config.web.braveApiKey),
     },
     mcpServers: publicMcpServers(config),
+    preferMcpTools: config.preferMcpTools,
     mock: config.mock,
   };
 }

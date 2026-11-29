@@ -233,11 +233,15 @@ export class McpManager {
         this.notify('mcp.status', { serverId: server.id, ok: true, toolCount: names.length });
       } catch (error) {
         this.unregisterServer(server.id);
+        const raw = error instanceof Error ? error.message : String(error);
+        const hint = /ENOENT|Executable not found|not found in \$PATH/i.test(raw)
+          ? `Command "${server.command}" not found. Install it or update the MCP server command in Controls.`
+          : '';
         this.notify('mcp.status', {
           serverId: server.id,
           ok: false,
           toolCount: 0,
-          error: error instanceof Error ? error.message : String(error),
+          error: hint ? `${hint} (${raw})` : raw,
         });
       }
     }

@@ -17,6 +17,7 @@ import { errorKind, errorMessage, isRetryableTurnError } from './protocol';
 export interface SessionLike {
   id: string;
   llmMessages: any[];
+  steerQueue?: string[];
 }
 
 export interface AgentDeps {
@@ -113,6 +114,54 @@ export function createLLM(config: AgentConfig): LLMNode {
 
 const backoff = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
 
+export const NEXUS_MCP_EQUIVALENTS: Record<string, string[]> = {
+  'builtin-context7': ['web_search'],
+  'builtin-serena': ['repo_grep', 'repo_read_file', 'repo_read_many', 'repo_glob'],
+  'builtin-rea': ['repo_grep', 'repo_read_file', 'repo_read_many'],
+  'builtin-excel': ['spreadsheet'],
+  'builtin-pdf': ['pdf_extract'],
+};
+
+const safeMcpName = (value: string): string => value.replace(/[^A-Za-z0-9_]/g, '_').replace(/^_+|_+$/g, '') || 'tool';
+
+export function nexusActiveServers(registry: ToolRegistry): string[] {
+  const active: string[] = [];
+  for (const serverId of Object.keys(NEXUS_MCP_EQUIVALENTS)) {
+    const prefix = `mcp_${safeMcpName(serverId)}_`;
+    if (registry.definitions().some(def => def.name.startsWith(prefix))) active.push(serverId);
+  }
+  return active;
+}
+
+export function nexusSuppressedTools(registry: ToolRegistry, config: AgentConfig): string[] {
+  if (!config.preferMcpTools) return [];
+  const suppressed = new Set<string>();
+  for (const serverId of nexusActiveServers(registry)) {
+    for (const tool of NEXUS_MCP_EQUIVALENTS[serverId] ?? []) suppressed.add(tool);
+  }
+  return [...suppressed];
+}
+
+function nexusTools(registry: ToolRegistry, config: AgentConfig): any[] {
+  const tools = registry.llmTools();
+  if (!config.preferMcpTools) return tools;
+  const activeMcpPrefixes = new Set<string>();
+  for (const def of registry.definitions()) {
+    if (def.name.startsWith('mcp_')) {
+      // name format: mcp_<safeServerId>_<safeTool>
+      for (const serverId of Object.keys(NEXUS_MCP_EQUIVALENTS)) {
+        if (def.name.startsWith(`mcp_${safeMcpName(serverId)}_`)) activeMcpPrefixes.add(serverId);
+      }
+    }
+  }
+  if (activeMcpPrefixes.size === 0) return tools;
+  const suppressed = new Set<string>();
+  for (const serverId of activeMcpPrefixes) {
+    for (const tool of NEXUS_MCP_EQUIVALENTS[serverId] ?? []) suppressed.add(tool);
+  }
+  return tools.filter(tool => !suppressed.has(tool?.function?.name));
+}
+
 export class CodingAgentNode extends AsyncNode {
   readonly controller: AbortController;
 
@@ -128,11 +177,17 @@ export class CodingAgentNode extends AsyncNode {
   async execAsync(_prepRes: any, _shared: any, observer: any = {}): Promise<string> {
     const { session, registry, config, emit } = this.deps;
     const signal = this.controller.signal;
-    const tools = registry.llmTools();
     let finalText = '';
 
     for (let step = 0; step < Math.max(1, config().maxSteps); step += 1) {
+      const tools = nexusTools(registry, config());
       if (signal.aborted) throw new Error('Cancelled by user');
+
+      while (session.steerQueue?.length) {
+        const steerText = session.steerQueue.shift()!;
+        session.llmMessages.push({ role: 'user', content: steerText });
+        emit('turn.steer', { sessionId: session.id, text: steerText });
+      }
 
       const messageId = crypto.randomUUID();
       emit('assistant.start', { sessionId: session.id, id: messageId });

@@ -12,6 +12,7 @@ import {
   createProject,
   insideDirectory,
   listProjects,
+  mergeBuiltinMcpServers,
   normalizeMcpServers,
   normalizeTimeouts,
   normalizeWebSearch,
@@ -31,7 +32,7 @@ import { createToolRegistry, toolContext, type ApprovalMode, type ApprovalRespon
 import { setBrowserTimeout } from './tools/browser';
 import { setWebSearchConfig, setWebTimeout } from './tools/web';
 import { cleanGeneratedTitle, contextTitle, sessionTitle, titlePrompt, type SessionTitleContext } from './titles';
-import { CodingAgentNode, createLLM } from './agent';
+import { CodingAgentNode, createLLM, nexusActiveServers, nexusSuppressedTools } from './agent';
 
 const channel = new Channel(line => process.stdout.write(`${line}\n`));
 let config: AgentConfig = configFromEnv();
@@ -66,6 +67,8 @@ interface Session {
   /** Guards against a late title result overwriting a newer session's title. */
   titleToken: number;
   titlePending: boolean;
+  /** User messages queued while the agent is running; drained between agent steps. */
+  steerQueue: string[];
 }
 
 const sessions = new Map<string, Session>();
@@ -131,7 +134,7 @@ const toolCtx = toolContext(toolDeps);
 const mcp = new McpManager(registry, toolDeps, notify);
 
 function systemPrompt(): string {
-  return [
+  const lines = [
     'You are runemaxx, a coding agent embedded in a native Rune desktop app. Your agentic framework is qflow.',
     `MAXX home: ${config.maxxHome}. Active project: ${config.cwd}. All paths must be relative to the active project.`,
     'Repository tools: use repo_glob / repo_grep / repo_read_file / repo_read_many to inspect before editing. Use repo_patch for several exact edits at once, repo_move to rename, repo_delete to remove. Writes and moves ask according to the session mode; deletion always asks.',
@@ -143,8 +146,24 @@ function systemPrompt(): string {
     'MCP: tools prefixed mcp_ come from configured MCP servers. Their declared scopes are enforced; mutating calls ask according to the session approval mode. Public binds (0.0.0.0) always ask.',
     'checkpoint saves or restores a named session snapshot; offer it before risky work.',
     'Destructive commands such as rm -rf, git clean -fdx, force push and unscoped SQL deletes always ask, even in Auto mode.',
-    'Be concise: report what changed, what you verified, and any remaining risk. When the task is complete, answer with a short summary and no tool call.',
-  ].join('\n');
+  ];
+  if (config.preferMcpTools) {
+    const activeMcpTools = registry.definitions().filter(d => d.name.startsWith('mcp_')).map(d => d.name);
+    const activeServers = nexusActiveServers(registry);
+    const suppressed = nexusSuppressedTools(registry, config);
+    const parts = ['Nexus mode is ACTIVE (MCP-preferred).'];
+    if (activeMcpTools.length) {
+      parts.push(`Active MCP tools available: ${activeMcpTools.join(', ')}.`);
+    } else {
+      parts.push('No MCP tools are currently active/connected; built-in tools remain available until equivalent MCP tools connect.');
+    }
+    if (activeServers.length) parts.push(`Active Nexus MCP servers: ${activeServers.join(', ')}.`);
+    if (suppressed.length) parts.push(`Built-in tools replaced by active MCP equivalents in this mode: ${suppressed.join(', ')}. Use the MCP tool versions instead.`);
+    parts.push('MCP tools are prefixed mcp_ and come from configured MCP servers. Permission/scope enforcement and session approval mode still apply.');
+    lines.push(parts.join(' '));
+  }
+  lines.push('Be concise: report what changed, what you verified, and any remaining risk. When the task is complete, answer with a short summary and no tool call.');
+  return lines.join('\n');
 }
 
 function newSession(): Session {
@@ -160,6 +179,7 @@ function newSession(): Session {
     allowed: new Set<string>(),
     titleToken: 0,
     titlePending: false,
+    steerQueue: [],
   };
   sessions.set(id, session);
   return session;
@@ -232,6 +252,13 @@ async function workspacePayload() {
   };
 }
 
+function refreshSystemPrompts() {
+  const prompt = systemPrompt();
+  for (const session of sessions.values()) {
+    if (session.llmMessages[0]?.role === 'system') session.llmMessages[0].content = prompt;
+  }
+}
+
 async function commitConfig() {
   saveSettings(config);
   setHttpIdleTimeout(config.timeouts.llmIdleMs);
@@ -239,6 +266,7 @@ async function commitConfig() {
   setWebSearchConfig(config.web);
   setBrowserTimeout(config.timeouts.browserMs);
   await mcp.refresh(config);
+  refreshSystemPrompts();
   channel.event('config.changed', publicConfig(config));
   channel.event('workspace.changed', await workspacePayload());
 }
@@ -391,6 +419,7 @@ channel
       next.cwd = target;
     }
     if (typeof params.autoApprove === 'boolean') next.autoApprove = params.autoApprove;
+    if (typeof params.preferMcpTools === 'boolean') next.preferMcpTools = params.preferMcpTools;
     if (typeof params.maxSteps === 'number') next.maxSteps = Math.min(200, Math.max(1, Math.floor(params.maxSteps)));
     if (params.timeouts && typeof params.timeouts === 'object') {
       next.timeouts = normalizeTimeouts(params.timeouts as Record<string, unknown>, config.timeouts);
@@ -402,11 +431,11 @@ channel
       // The UI intentionally never receives secret values. Keep the stored env
       // references for each server id when it sends back the settings list.
       const existing = new Map(config.mcpServers.map(server => [server.id.toLowerCase(), server]));
-      next.mcpServers = normalizeMcpServers(params.mcpServers).map(server => ({
+      next.mcpServers = mergeBuiltinMcpServers(normalizeMcpServers(params.mcpServers).map(server => ({
         ...server,
         // Keep existing secret mappings when UI omits them; accept explicit name mappings (no values exposed).
         envRefs: Object.keys(server.envRefs).length ? server.envRefs : (existing.get(server.id.toLowerCase())?.envRefs ?? {}),
-      }));
+      })));
     }
     if (providerChanged && !(typeof params.model === 'string' && params.model.trim())) {
       next.model = providerById(next.provider).defaultModel;
@@ -518,7 +547,17 @@ channel
   })
   .on('prompt', async params => {
     const session = getSession(String(params.sessionId ?? ''));
-    return startTurn(session, String(params.text ?? ''), false);
+    const text = String(params.text ?? '').trim();
+    if (!text) throw new Error('Empty prompt.');
+    if (session.running) {
+      session.steerQueue.push(text);
+      session.display.push({ id: crypto.randomUUID(), role: 'user', text });
+      session.updatedAt = Date.now();
+      channel.event('turn.steer', { sessionId: session.id, text });
+      channel.event('session.updated', sessionMeta(session));
+      return { ok: true, steered: true };
+    }
+    return startTurn(session, text, false);
   })
   .on('session.retry', async params => {
     const session = getSession(String(params.sessionId ?? ''));

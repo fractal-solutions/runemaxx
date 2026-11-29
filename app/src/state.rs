@@ -237,6 +237,10 @@ fn default_web_provider() -> String { "auto".into() }
 #[serde(rename_all = "camelCase")]
 pub struct McpServerInfo {
     pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
@@ -248,6 +252,16 @@ pub struct McpServerInfo {
     pub env_ref_keys: Vec<String>,
     #[serde(default = "default_enabled")]
     pub enabled: bool,
+    #[serde(default)]
+    pub builtin: bool,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub tool_count: u64,
+    #[serde(default)]
+    pub error: String,
+    #[serde(default)]
+    pub loading: bool,
 }
 
 fn default_enabled() -> bool { true }
@@ -302,6 +316,7 @@ pub struct State {
     pub model: String,
     pub has_key: bool,
     pub auto_approve: bool,
+    pub prefer_mcp_tools: bool,
     pub providers: Vec<ProviderInfo>,
     pub sessions: Vec<SessionMeta>,
     pub selected: String,
@@ -384,6 +399,7 @@ impl Default for State {
             model: String::new(),
             has_key: false,
             auto_approve: false,
+            prefer_mcp_tools: false,
             providers: Vec::new(),
             sessions: Vec::new(),
             selected: String::new(),
@@ -570,6 +586,9 @@ fn apply_config(state: &mut State, value: &Value) {
     if let Some(auto) = value.get("autoApprove").and_then(Value::as_bool) {
         state.auto_approve = auto;
     }
+    if let Some(prefer) = value.get("preferMcpTools").and_then(Value::as_bool) {
+        state.prefer_mcp_tools = prefer;
+    }
     if let Some(timeouts) = value.get("timeouts").and_then(Value::as_object) {
         if let Ok(parsed) = serde_json::from_value::<TimeoutSettings>(Value::Object(timeouts.clone())) {
             state.timeouts = parsed;
@@ -578,8 +597,23 @@ fn apply_config(state: &mut State, value: &Value) {
         }
     }
     if let Some(servers) = value.get("mcpServers").and_then(Value::as_array) {
+        let old: std::collections::BTreeMap<String, McpServerInfo> = state.mcp_servers.iter()
+            .map(|s| (s.id.to_lowercase(), s.clone()))
+            .collect();
         state.mcp_servers = servers.iter()
             .filter_map(|server| serde_json::from_value::<McpServerInfo>(server.clone()).ok())
+            .map(|mut server| {
+                if let Some(prev) = old.get(&server.id.to_lowercase()) {
+                    if server.status.is_empty() { server.status = prev.status.clone(); }
+                    if server.error.is_empty() { server.error = prev.error.clone(); }
+                    if server.tool_count == 0 { server.tool_count = prev.tool_count; }
+                    if prev.loading && server.status.is_empty() { server.loading = true; }
+                }
+                if server.status.is_empty() {
+                    server.status = if server.enabled { "unknown".into() } else { "disabled".into() };
+                }
+                server
+            })
             .collect();
     }
     if let Some(web) = value.get("web").and_then(Value::as_object) {
@@ -655,6 +689,19 @@ pub fn apply_event(state: &mut State, method: &str, params: &Value) {
             if state.selected.is_empty() {
                 state.selected = session_id;
             }
+        }
+        "turn.steer" if relevant_event(state, params) => {
+            let steer_text = text(params, "text");
+            let already = state.messages.iter().rev().find(|m| m.role == Role::User).map(|m| m.text.as_str()) == Some(steer_text.as_str());
+            if !already && !steer_text.is_empty() {
+                state.messages.push(ChatMessage {
+                    id: format!("steer-{}", now()),
+                    role: Role::User,
+                    text: steer_text,
+                    ..ChatMessage::new(String::new(), Role::User)
+                });
+            }
+            state.status = "Steer received — agent will pick it up between steps.".into();
         }
         "assistant.start" if relevant_event(state, params) => {
             let id = text(params, "id");
@@ -789,10 +836,16 @@ pub fn apply_event(state: &mut State, method: &str, params: &Value) {
             let server = text(params, "serverId");
             let ok = bool_value(params, "ok");
             let count = params.get("toolCount").and_then(Value::as_u64).unwrap_or(0);
+            let error = text(params, "error");
+            if let Some(info) = state.mcp_servers.iter_mut().find(|s| s.id.eq_ignore_ascii_case(&server)) {
+                info.loading = false;
+                info.tool_count = count;
+                info.error = error.clone();
+                info.status = if ok { "connected".into() } else { "error".into() };
+            }
             if ok {
                 state.status = format!("MCP {server} connected · {count} tools loaded");
             } else {
-                let error = text(params, "error");
                 push_diagnostic(state, format!("MCP {server} failed: {error}"));
                 state.status = format!("MCP {server} failed — see diagnostics");
             }
@@ -977,7 +1030,7 @@ fn bridge(state: &mut State) -> Option<Bridge> {
 
 pub fn send_prompt(state: &mut State, _tx: &mut Tx) {
     let body = state.draft.text.trim().to_owned();
-    if body.is_empty() || state.busy {
+    if body.is_empty() {
         return;
     }
     let session_id = state.selected.clone();
@@ -988,10 +1041,14 @@ pub fn send_prompt(state: &mut State, _tx: &mut Tx) {
         ..ChatMessage::new(String::new(), Role::User)
     });
     state.draft = TextEdit::new("");
-    state.busy = true;
-    state.phase = TurnPhase::Running;
-    state.can_retry = false;
-    state.status = "Turn accepted — running now.".into();
+    if state.busy {
+        state.status = "Steer sent — agent will pick it up between steps.".into();
+    } else {
+        state.busy = true;
+        state.phase = TurnPhase::Running;
+        state.can_retry = false;
+        state.status = "Turn accepted — running now.".into();
+    }
     if let Some(bridge) = bridge(state) {
         bridge.request("prompt", json!({ "sessionId": session_id, "text": body }));
     }
@@ -1129,6 +1186,19 @@ pub fn toggle_auto_approve(state: &mut State) {
         bridge.request("config.set", json!({ "autoApprove": next }));
     }
     state.status = format!("Default approval · {}", if next { "Auto" } else { "Ask" });
+}
+
+pub fn toggle_prefer_mcp_tools(state: &mut State) {
+    let next = !state.prefer_mcp_tools;
+    state.prefer_mcp_tools = next;
+    if let Some(bridge) = bridge(state) {
+        bridge.request("config.set", json!({ "preferMcpTools": next }));
+    }
+    state.status = if next {
+        "Nexus mode · ON — preferring active MCP tools when equivalent".into()
+    } else {
+        "Nexus mode · OFF — using built-in tools by default".into()
+    };
 }
 
 pub fn toggle_theme(state: &mut State) {
@@ -1367,21 +1437,43 @@ pub fn save_mcp_server(state: &mut State) {
     }
     let mut servers: Vec<Value> = state.mcp_servers.iter().map(|server| json!({
         "id": server.id,
+        "name": server.name,
+        "description": server.description,
         "command": server.command,
         "args": server.args,
         "cwd": server.cwd,
         "permissions": server.permissions,
         "enabled": server.enabled,
+        "builtin": server.builtin,
     })).collect();
+    let env_ref_keys: Vec<String> = env_refs.keys().cloned().collect();
     servers.push(json!({
         "id": id,
+        "name": id,
         "command": command,
-        "args": args,
+        "args": args.clone(),
         "cwd": "",
-        "permissions": permissions,
+        "permissions": permissions.clone(),
         "envRefs": Value::Object(env_refs),
         "enabled": true,
+        "builtin": false,
     }));
+    state.mcp_servers.push(McpServerInfo {
+        id: id.clone(),
+        name: id.clone(),
+        description: String::new(),
+        command: command.clone(),
+        args,
+        cwd: String::new(),
+        permissions,
+        env_ref_keys,
+        enabled: true,
+        builtin: false,
+        status: "connecting".into(),
+        tool_count: 0,
+        error: String::new(),
+        loading: true,
+    });
     state.mcp_name_edit = TextEdit::new("");
     state.mcp_command_edit = TextEdit::new("");
     state.mcp_args_edit = TextEdit::new("");
@@ -1416,14 +1508,26 @@ pub fn remove_mcp_server(state: &mut State, id: String) {
 }
 
 pub fn toggle_mcp_server(state: &mut State, id: String) {
+    for server in &mut state.mcp_servers {
+        if server.id == id {
+            let next_enabled = !server.enabled;
+            server.enabled = next_enabled;
+            server.loading = next_enabled;
+            server.status = if next_enabled { "connecting".into() } else { "disabled".into() };
+            if !next_enabled { server.error.clear(); server.tool_count = 0; }
+        }
+    }
     let servers = state.mcp_servers.iter()
         .map(|server| json!({
             "id": server.id,
+            "name": server.name,
+            "description": server.description,
             "command": server.command,
             "args": server.args,
             "cwd": server.cwd,
             "permissions": server.permissions,
-            "enabled": server.enabled != (server.id == id),
+            "enabled": server.enabled,
+            "builtin": server.builtin,
         }))
         .collect();
     send_mcp_servers(state, servers);
@@ -1577,12 +1681,19 @@ pub fn seed_controls(state: &mut State) {
     state.mcp_servers = vec![
         McpServerInfo {
             id: "odoo".into(),
+            name: "Odoo".into(),
+            description: "Demo MCP server".into(),
             command: "bun".into(),
             args: vec!["mcp/odoo.ts".into()],
             cwd: String::new(),
             permissions: vec!["repo:read".into(), "network".into()],
             env_ref_keys: vec!["ODOO_TOKEN".into()],
             enabled: true,
+            builtin: false,
+            status: "unknown".into(),
+            tool_count: 0,
+            error: String::new(),
+            loading: false,
         },
     ];
     state.status = "Controls · model, key, folder, approval, timeouts, MCP".into();

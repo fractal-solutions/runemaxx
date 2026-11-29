@@ -14,8 +14,8 @@ use crate::state::{
     toggle_process_expanded,
     request_project_export, restart_process, retry_turn, save_api_key, save_maxx_home,
     save_mcp_server, save_timeouts, save_web_search, cycle_web_search_provider, select_project, select_session, send_prompt, set_approval_mode,
-    set_model, set_provider, set_ui_scale, start_process, stop, stop_process, toggle_auto_approve,
-    toggle_mcp_server, toggle_theme, tool_label, ApprovalMode, ChatMessage, ProcessInfo, Role,
+    set_model, set_provider, set_ui_scale, start_process, stop_process, toggle_auto_approve,
+    toggle_mcp_server, toggle_prefer_mcp_tools, toggle_theme, tool_label, ApprovalMode, ChatMessage, ProcessInfo, Role,
     SessionMeta, State, TurnPhase,
 };
 
@@ -119,9 +119,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(if s.show_settings { settings(s, &k) } else { el_none() })
         .child(transcript(s, &k).grow(1.0))
         .child(approvals(s, &k))
-        .child(diagnostics(s, &k))
         .child(turn_banner(s, &k))
-        .child(composer(s, &k));
+        .child(composer(s, &k))
+        .child(diagnostics(s, &k));
 
     let running = s.processes.iter().filter(|p| p.status == "running").count();
     let failed = s.processes.iter().filter(|p| p.status != "running" && p.exit_code.unwrap_or(0) != 0).count();
@@ -156,10 +156,23 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         wrap
     };
 
+    let diff_control = if s.diff.is_some() {
+        Button::new("Diff")
+            .control_size(ControlSize::Small)
+            .variant(ButtonVariant::Contrast)
+            .on_press(crate::state::close_diff)
+            .build(&k)
+            .key("diff-toggle")
+            .w(52.0)
+    } else {
+        el_none()
+    };
+
     let toolbar = Toolbar::new()
         .trailing(
             row().gap(8.0).items_center()
                 .child(status_pill(s, &k))
+                .child(diff_control)
                 .child(
                     Button::new(if s.dark { "Dark" } else { "Light" })
                         .control_size(ControlSize::Small)
@@ -305,6 +318,19 @@ fn header(s: &State, k: &Kit) -> El {
             .key(format!("approval-mode-{}", m.label()))
             .w(54.0)
     }));
+    let nexus_active = s.prefer_mcp_tools;
+    let nexus = row()
+        .key("nexus-mode")
+        .h(sc(28.0, k))
+        .px(sc(10.0, k))
+        .gap(6.0)
+        .items_center()
+        .radius(sc(14.0, k))
+        .fill(if nexus_active { k.c.info.bg } else { k.c.layer_02 })
+        .border(1.0, if nexus_active { accent(k) } else { k.c.border_base })
+        .on_press(toggle_prefer_mcp_tools)
+        .child(el().size(6.0, 6.0).radius(3.0).fill(if nexus_active { accent(k) } else { dim(k) }))
+        .child(text(if nexus_active { "NEXUS ON" } else { "NEXUS" }).font(k.ty.small_medium).color(if nexus_active { accent(k) } else { soft(k) }));
 
     row()
         .key("header")
@@ -326,11 +352,19 @@ fn header(s: &State, k: &Kit) -> El {
         .child(row().grow(1.0))
         .child(text("PERMISSIONS").font(label(k)).color(dim(k)))
         .child(modes)
+        .child(el().w(1.0).h(18.0).fill(k.c.border_base))
+        .child(nexus)
         .child(
-            text(if waiting > 0 { format!("{waiting} waiting") } else { mode.detail().to_string() })
+            text(if waiting > 0 {
+                format!("{waiting} waiting")
+            } else if s.prefer_mcp_tools {
+                format!("{} · Nexus prefers active MCP tools", mode.detail())
+            } else {
+                mode.detail().to_string()
+            })
                 .font(k.ty.small)
                 .color(if waiting > 0 { danger(k) } else { soft(k) })
-                .max_w(220.0)
+                .max_w(280.0)
                 .truncate_middle(),
         )
 }
@@ -715,6 +749,24 @@ fn settings(s: &State, k: &Kit) -> El {
                 )
                 .child(text(format!("New sessions start in {} mode.", if s.auto_approve { "Auto" } else { "Ask" })).font(k.ty.small).color(soft(k)).w_full().min_w(0.0).wrap()),
         )
+        .child(
+            col().w_full().min_w(0.0).gap(4.0)
+                .child(
+                    row().w_full().min_w(0.0).gap(8.0).items_center().flex_wrap()
+                        .child(text("NEXUS").font(label(k)).color(dim(k)))
+                        .child(
+                            Button::new(if s.prefer_mcp_tools { "Nexus · ON" } else { "Nexus · OFF" })
+                                .control_size(ControlSize::Small)
+                                .variant(if s.prefer_mcp_tools { ButtonVariant::Contrast } else { ButtonVariant::Outline })
+                                .on_press(toggle_prefer_mcp_tools)
+                                .build(k)
+                                .key("nexus-settings")
+                                .w(92.0),
+                        )
+                        .child(text(if s.prefer_mcp_tools { "Active MCP equivalents take priority" } else { "Built-in tools take priority" }).font(k.ty.small).color(soft(k)).shrink()),
+                )
+                .child(text("Nexus mode inherits your current permission mode. When an enabled, active MCP server provides an equivalent tool, Maxx prefers the MCP tool over its built-in version. Disabled/inactive MCP tools are never preferred.").font(k.ty.text_xsmall).color(soft(k)).w_full().min_w(0.0).wrap()),
+        )
 }
 
 fn edit_llm_idle(s: &mut State) -> &mut TextEdit { &mut s.llm_idle_edit }
@@ -817,73 +869,95 @@ fn web_search_settings(s: &State, k: &Kit) -> El {
 }
 
 fn mcp_settings(s: &State, k: &Kit) -> El {
-    let mut list = col().key("mcp-server-list").w_full().min_w(0.0).gap(5.0);
+    let mut builtin_list = col().key("mcp-builtin-list").w_full().min_w(0.0).gap(5.0);
+    let mut custom_list = col().key("mcp-custom-list").w_full().min_w(0.0).gap(5.0);
+    let mut builtin_count = 0usize;
+    let mut custom_count = 0usize;
+
     for server in &s.mcp_servers {
         let id = server.id.clone();
         let remove_id = server.id.clone();
         let toggle_id = server.id.clone();
         let scopes = if server.permissions.is_empty() { "none".into() } else { server.permissions.join(", ") };
         let env_refs = if server.env_ref_keys.is_empty() { "none".into() } else { server.env_ref_keys.join(", ") };
-        list = list.child(
-            col().key(format!("mcp-server-{}", server.id)).w_full().min_w(0.0).gap(3.0)
-                .padding(8.0)
-                .radius(8.0)
-                .fill(k.c.layer_01)
-                .border(1.0, k.c.border_base)
-                .child(
-                    row().w_full().min_w(0.0).gap(6.0).items_center()
-                        .child(el().size(7.0, 7.0).radius(4.0).fill(if server.enabled { success(k) } else { dim(k) }))
-                        .child(text(server.id.clone()).font(k.ty.small_medium).color(ink(k)).truncate_middle().shrink())
-                        .child(text(format!("{} {}", server.command, server.args.join(" "))).font(k.ty.mono).color(soft(k)).truncate_middle().shrink())
-                        .child(row().grow(1.0))
-                        .child(text(if server.enabled { "ON" } else { "OFF" }).font(label(k)).color(if server.enabled { success(k) } else { dim(k) }))
-                        .child(
-                            Button::new(if server.enabled { "Disable" } else { "Enable" })
-                                .control_size(ControlSize::Small).variant(ButtonVariant::Outline)
-                                .on_press(move |s: &mut State| toggle_mcp_server(s, toggle_id.clone()))
-                                .build(k)
-                                .key(format!("mcp-toggle-{}", id))
-                                .w(60.0),
-                        )
-                        .child(
-                            Button::new("×")
-                                .control_size(ControlSize::Small).variant(ButtonVariant::Ghost)
-                                .on_press(move |s: &mut State| remove_mcp_server(s, remove_id.clone()))
-                                .build(k)
-                                .key(format!("mcp-remove-{}", id))
-                                .w(24.0),
-                        ),
-                )
-                .child(text(format!("Scopes: {scopes} · Env refs: {env_refs}")).font(k.ty.text_xsmall).color(soft(k)).truncate_middle().min_w(0.0).shrink()),
-        );
+        let title = if server.name.is_empty() { server.id.clone() } else { server.name.clone() };
+        let (status_label, status_color) = if server.loading {
+            ("Connecting…".to_string(), accent(k))
+        } else if !server.enabled {
+            ("Disabled".to_string(), dim(k))
+        } else {
+            match server.status.as_str() {
+                "connected" => (format!("Connected · {} tools", server.tool_count), success(k)),
+                "error" => ("Error".to_string(), danger(k)),
+                "connecting" => ("Connecting…".to_string(), accent(k)),
+                _ => ("Unknown".to_string(), dim(k)),
+            }
+        };
+        let dot = if server.loading { accent(k) } else if !server.enabled { dim(k) } else if server.status == "connected" { success(k) } else if server.status == "error" { danger(k) } else { dim(k) };
+        let btn_label = if server.loading { "…" } else if server.enabled { "Disable" } else { "Enable" };
+        let mut card = col().key(format!("mcp-server-{}", server.id)).w_full().min_w(0.0).gap(3.0)
+            .padding(8.0).radius(8.0).fill(k.c.layer_01).border(1.0, if server.status == "error" && server.enabled { danger(k) } else { k.c.border_base })
+            .child(
+                row().w_full().min_w(0.0).gap(6.0).items_center()
+                    .child(el().size(7.0, 7.0).radius(4.0).fill(dot))
+                    .child(text(title).font(k.ty.small_medium).color(ink(k)).truncate_middle().shrink())
+                    .child(if server.builtin { process_badge("BUILT-IN".into(), accent(k), k.c.info.bg, accent(k), k) } else { el_none() })
+                    .child(process_badge(status_label.clone(), status_color, k.c.layer_02, k.c.border_base, k))
+                    .child(text(format!("{} {}", server.command, server.args.join(" "))).font(k.ty.mono).color(soft(k)).truncate_middle().shrink())
+                    .child(row().grow(1.0))
+                    .child(
+                        Button::new(btn_label)
+                            .control_size(ControlSize::Small).variant(ButtonVariant::Outline)
+                            .disabled(server.loading)
+                            .on_press(move |s: &mut State| toggle_mcp_server(s, toggle_id.clone()))
+                            .build(k)
+                            .key(format!("mcp-toggle-{}", id))
+                            .w(64.0),
+                    )
+                    .child(if server.builtin {
+                        el_none()
+                    } else {
+                        Button::new("×")
+                            .control_size(ControlSize::Small).variant(ButtonVariant::Ghost)
+                            .on_press(move |s: &mut State| remove_mcp_server(s, remove_id.clone()))
+                            .build(k)
+                            .key(format!("mcp-remove-{}", id))
+                            .w(24.0)
+                    }),
+            );
+        if !server.description.is_empty() {
+            card = card.child(text(server.description.clone()).font(k.ty.text_xsmall).color(soft(k)).w_full().min_w(0.0).wrap());
+        }
+        card = card.child(text(format!("Scopes: {scopes} · Env refs: {env_refs}")).font(k.ty.text_xsmall).color(dim(k)).truncate_middle().min_w(0.0).shrink());
+        if server.enabled && server.status == "error" && !server.error.is_empty() {
+            card = card.child(text(format!("Error: {}", server.error)).font(k.ty.text_xsmall).color(danger(k)).w_full().min_w(0.0).wrap().max_lines(3).selectable(true));
+        }
+        if server.builtin { builtin_count += 1; builtin_list = builtin_list.child(card); }
+        else { custom_count += 1; custom_list = custom_list.child(card); }
     }
-    if s.mcp_servers.is_empty() {
-        list = list.child(
-            text("No MCP servers. Add one below; env refs never display values.")
-                .font(k.ty.small).color(soft(k)).w_full().min_w(0.0).wrap().max_lines(2),
-        );
+
+    if builtin_count == 0 {
+        builtin_list = builtin_list.child(text("No built-in MCPs.").font(k.ty.small).color(soft(k)));
+    }
+    if custom_count == 0 {
+        custom_list = custom_list.child(text("No custom MCP servers yet. Add one below.").font(k.ty.small).color(soft(k)).w_full().min_w(0.0).wrap());
     }
 
     col().key("mcp-settings").w_full().min_w(0.0).gap(6.0)
-        .padding(8.0)
-        .radius(8.0)
-        .fill(k.c.layer_01)
-        .border(1.0, k.c.border_base)
+        .padding(8.0).radius(8.0).fill(k.c.layer_01).border(1.0, k.c.border_base)
         .child(
             row().w_full().min_w(0.0).gap(8.0).items_center()
                 .child(text("MCP SERVERS").font(label(k)).color(dim(k)))
-                .child(text(format!("{:02}", s.mcp_servers.len())).font(k.ty.small).color(soft(k)))
+                .child(text(format!("{:02} total", s.mcp_servers.len())).font(k.ty.small).color(soft(k)))
                 .child(row().grow(1.0))
                 .child(text("Env refs stay secret").font(k.ty.small).color(soft(k)).truncate_middle().shrink()),
         )
-        .child(
-            col().w_full().min_w(0.0).gap(2.0)
-                .child(text("Add a stdio MCP server. Maxx starts it with Command + Args, registers its tools, and enforces Scopes before each call.").font(k.ty.text_xsmall).color(soft(k)).w_full().min_w(0.0).wrap())
-                .child(text("Secrets: set actual secret values in your agent environment/.env (e.g. ~/.runemaxx/.env or process env). Put only env ref names in “Env refs” as KEY=ENV_VAR (comma-separated). Maxx never shows secret values.").font(k.ty.text_xsmall).color(soft(k)).w_full().min_w(0.0).wrap()),
-        )
-        .child(list)
+        .child(text("Built-in MCPs are curated defaults: disable/enable anytime, not removable. Custom MCPs are fully user-managed. Secrets go in env/.env; UI stores only env ref names.").font(k.ty.text_xsmall).color(soft(k)).w_full().min_w(0.0).wrap())
+        .child(col().w_full().min_w(0.0).gap(4.0).child(text("BUILT-IN MCPs").font(label(k)).color(dim(k))).child(builtin_list))
+        .child(col().w_full().min_w(0.0).gap(4.0).child(text("CUSTOM MCPs").font(label(k)).color(dim(k))).child(custom_list))
         .child(
             col().key("mcp-add").w_full().min_w(0.0).gap(6.0)
+                .child(text("Add custom stdio MCP server").font(k.ty.small_medium).color(ink(k)))
                 .child(
                     row().w_full().min_w(0.0).gap(6.0).flex_wrap()
                         .child(col().gap(2.0).w(110.0).child(text("Name").font(label(k)).color(dim(k))).child(TextInput::new(&s.mcp_name_edit).label("Server name").placeholder("odoo").on_edit(|s: &mut State| &mut s.mcp_name_edit).on_submit(|s, _tx| save_mcp_server(s)).build(k).key("mcp-name").w_full()))
@@ -931,8 +1005,10 @@ fn transcript(s: &State, k: &Kit) -> El {
                 .child(text("Tell runemaxx what to inspect, build, or verify.").font(k.ty.body).color(soft(k))),
         );
     }
+    let mut prev_role: Option<Role> = None;
     for (index, message) in s.messages.iter().enumerate() {
-        inner = inner.child(message_view(message, index, k));
+        inner = inner.child(message_view(message, index, prev_role, k));
+        prev_role = Some(message.role);
     }
 
     col()
@@ -944,8 +1020,9 @@ fn transcript(s: &State, k: &Kit) -> El {
         .child(row().key("transcript-column").w_full().justify_center().child(inner))
 }
 
-fn message_view(message: &ChatMessage, index: usize, k: &Kit) -> El {
+fn message_view(message: &ChatMessage, index: usize, prev: Option<Role>, k: &Kit) -> El {
     let key = format!("msg-{index}");
+    let grouped_agent = matches!(prev, Some(Role::Assistant | Role::Tool));
     match message.role {
         Role::User => row()
             .key(key)
@@ -959,21 +1036,37 @@ fn message_view(message: &ChatMessage, index: usize, k: &Kit) -> El {
                     .child(text("YOU").font(label(k)).color(dim(k)))
                     .child(text(message.text.clone()).font(k.ty.body).color(ink(k)).wrap().min_w(0.0).shrink()),
             ),
-        Role::Assistant => row()
-            .key(key)
-            .w_full()
-            .min_w(0.0)
-            .gap(11.0)
-            .child(
-                el().size(26.0, 26.0).radius(7.0).fill(k.c.bg_contrast).center()
-                    .child(text("R").font(k.ty.small_medium).color(k.c.text_contrast)),
-            )
-            .child(
-                col().grow(1.0).min_w(0.0).shrink().gap(4.0)
-                    .child(text("MAXX").font(label(k)).color(dim(k)))
-                    .child(Markdown::new(message.text.clone()).streaming(message.streaming).style(markdown_style(k)).build(k))
-                    .child(if message.streaming { text("▍").font(k.ty.body).color(accent(k)) } else { el_none() }),
-            ),
+        Role::Assistant => {
+            let content = col().grow(1.0).min_w(0.0).shrink().gap(4.0)
+                .child(Markdown::new(message.text.clone()).streaming(message.streaming).style(markdown_style(k)).build(k))
+                .child(if message.streaming { text("▍").font(k.ty.body).color(accent(k)) } else { el_none() });
+            if grouped_agent {
+                row()
+                    .key(key)
+                    .w_full()
+                    .min_w(0.0)
+                    .pl(37.0)
+                    .gap(10.0)
+                    .child(el().w(2.0).h_full().min_h(18.0).radius(1.0).fill(k.c.border_base))
+                    .child(content)
+            } else {
+                row()
+                    .key(key)
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(11.0)
+                    .child(
+                        el().size(26.0, 26.0).radius(7.0).fill(k.c.bg_contrast).center()
+                            .child(text("M").font(k.ty.small_medium).color(k.c.text_contrast)),
+                    )
+                    .child(
+                        col().grow(1.0).min_w(0.0).shrink().gap(4.0)
+                            .child(text("MAXX").font(label(k)).color(dim(k)))
+                            .child(Markdown::new(message.text.clone()).streaming(message.streaming).style(markdown_style(k)).build(k))
+                            .child(if message.streaming { text("▍").font(k.ty.body).color(accent(k)) } else { el_none() }),
+                    )
+            }
+        }
         Role::Tool => {
             let failed = message.error.is_some();
             let tone = if failed { danger(k) } else { success(k) };
@@ -1234,6 +1327,7 @@ fn approvals(s: &State, k: &Kit) -> El {
                         )
                         .child(text(tool_label(&approval.tool)).font(k.ty.small_medium).color(ink(k)).truncate_middle().shrink())
                         .child(row().grow(1.0))
+                        .child(process_badge(format!("timeout {}", elapsed(s.timeouts.approval_wait_ms)), dim(k), k.c.layer_02, k.c.border_base, k))
                         .child(text("APPROVAL GATE").font(label(k)).color(dim(k))),
                 )
                 .child(
@@ -1273,35 +1367,45 @@ fn diagnostics(s: &State, k: &Kit) -> El {
     if s.diagnostics.is_empty() {
         return el_none();
     }
-    let latest = s.diagnostics.last().cloned().unwrap_or_default();
-    row().key("diagnostics-dock").w_full().min_w(0.0).justify_center().px(20.0).pb(8.0).child(
-        col().key("diagnostics").w_full().min_w(0.0).max_w(760.0)
-            .padding(10.0).gap(6.0)
-            .radius(8.0)
-            .fill(k.c.layer_03)
-            .border(1.0, danger(k))
-            .child(
-                row().key("diagnostics-header").w_full().min_w(0.0).gap(8.0).items_center()
-                    .child(text("DIAGNOSTICS").font(label(k)).color(danger(k)))
-                    .child(row().grow(1.0))
-                    .child(
-                        Button::new("Copy all").control_size(ControlSize::Small)
-                            .on_press_tx(|s: &mut State, tx| {
-                                tx.copy(diagnostics_text(s));
-                                s.status = "Diagnostics copied".into();
-                            })
-                            .build(k).key("copy-diagnostics").w(68.0),
-                    )
-                    .child(
-                        Button::new("Clear").control_size(ControlSize::Small).variant(ButtonVariant::Ghost)
-                            .on_press(clear_diagnostics).build(k).key("clear-diagnostics").w(52.0),
-                    ),
-            )
-            .child(
-                text(latest).font(k.ty.small).color(ink(k))
-                    .w_full().min_w(0.0).truncate_middle().selectable(true),
-            ),
-    )
+    let mut list = col().key("diagnostics-list").w_full().min_w(0.0).gap(4.0).max_h(sc(160.0, k)).scroll(ScrollSpec::default());
+    let count = s.diagnostics.len();
+    for (i, msg) in s.diagnostics.iter().rev().take(50).enumerate() {
+        list = list.child(
+            text(msg.clone()).font(k.ty.text_xsmall).color(ink(k))
+                .w_full().min_w(0.0).wrap().selectable(true).key(format!("diag-{i}")),
+        );
+    }
+    col()
+        .key("diagnostics-dock")
+        .pin(None, Some(12.0), Some(12.0), None)
+        .w(420.0)
+        .max_w(420.0)
+        .max_h(sc(220.0, k))
+        .padding(8.0)
+        .gap(6.0)
+        .radius(8.0)
+        .fill(k.c.layer_03)
+        .border(1.0, danger(k))
+        .raise()
+        .child(
+            row().key("diagnostics-header").w_full().min_w(0.0).gap(8.0).items_center()
+                .child(text("DIAGNOSTICS").font(label(k)).color(danger(k)))
+                .child(process_badge(format!("{count}"), danger(k), k.c.danger.bg, danger(k), k))
+                .child(row().grow(1.0))
+                .child(
+                    Button::new("Copy").control_size(ControlSize::Small)
+                        .on_press_tx(|s: &mut State, tx| {
+                            tx.copy(diagnostics_text(s));
+                            s.status = "Diagnostics copied".into();
+                        })
+                        .build(k).key("copy-diagnostics").w(52.0),
+                )
+                .child(
+                    Button::new("Clear").control_size(ControlSize::Small).variant(ButtonVariant::Ghost)
+                        .on_press(clear_diagnostics).build(k).key("clear-diagnostics").w(52.0),
+                ),
+        )
+        .child(list)
 }
 
 fn elapsed(ms: u64) -> String {
@@ -1606,17 +1710,27 @@ fn composer(s: &State, k: &Kit) -> El {
                 )
                 .child(
                     row().w_full().min_w(0.0).items_center().justify_between()
-                        .child(text("ENTER TO SEND · SHIFT+ENTER FOR NEWLINE").font(label(k)).color(dim(k)))
+                        .child(text(if s.busy { "ENTER TO STEER · SHIFT+ENTER FOR NEWLINE" } else { "ENTER TO SEND · SHIFT+ENTER FOR NEWLINE" }).font(label(k)).color(dim(k)))
                         .child(
-                            Button::new(if s.busy { "Stop" } else { "Send" })
-                                .variant(if s.busy { ButtonVariant::Danger } else { ButtonVariant::Submit })
-                                .control_size(ControlSize::Small)
-                                .on_press_tx(|s: &mut State, tx| {
-                                    if s.busy { stop(s); } else { send_prompt(s, tx); }
-                                })
-                                .build(k)
-                                .key("send")
-                                .w(64.0),
+                            if s.busy {
+                                row().gap(8.0).items_center()
+                                    .child(
+                                        Button::new("Stop").variant(ButtonVariant::Danger).control_size(ControlSize::Small)
+                                            .on_press(|s: &mut State| crate::state::stop(s))
+                                            .build(k).key("stop").w(64.0),
+                                    )
+                                    .child(
+                                        Button::new("Steer").variant(ButtonVariant::Submit).control_size(ControlSize::Small)
+                                            .on_press_tx(send_prompt)
+                                            .build(k).key("send").w(64.0),
+                                    )
+                            } else {
+                                row().gap(8.0).items_center().child(
+                                    Button::new("Send").variant(ButtonVariant::Submit).control_size(ControlSize::Small)
+                                        .on_press_tx(send_prompt)
+                                        .build(k).key("send").w(64.0),
+                                )
+                            }
                         ),
                 ),
         )
