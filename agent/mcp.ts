@@ -47,6 +47,7 @@ class McpConnection {
       stderr: 'pipe',
       stdin: 'pipe',
       env,
+      windowsHide: true,
     });
     void this.readLoop();
     void this.readErrors();

@@ -175,6 +175,7 @@ export async function runCommand(
     stdout: 'pipe',
     stderr: 'pipe',
     env: { ...Bun.env },
+    windowsHide: true,
   });
   const onAbort = () => proc.kill();
   signal?.addEventListener('abort', onAbort, { once: true });

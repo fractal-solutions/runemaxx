@@ -124,6 +124,7 @@ export class ProcessRegistry {
         const killer = Bun.spawn(['taskkill', '/PID', String(proc.pid), '/T', '/F'], {
           stdout: 'ignore',
           stderr: 'ignore',
+          windowsHide: true,
         });
         await Promise.race([killer.exited, sleep(3_000)]);
       } catch { /* best effort */ }
@@ -165,6 +166,7 @@ export class ProcessRegistry {
       stdout: 'pipe',
       stderr: 'pipe',
       env,
+      windowsHide: true,
     });
     const exited = proc.exited as Promise<number>;
     const record: ProcessRecord = {

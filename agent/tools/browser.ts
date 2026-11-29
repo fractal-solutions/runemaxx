@@ -178,7 +178,7 @@ async function ensureBrowser(): Promise<BrowserState> {
         `--remote-debugging-port=${port}`,
         `--user-data-dir=${profile}`,
         'about:blank',
-      ], { stdout: 'ignore', stderr: 'ignore' });
+      ], { stdout: 'ignore', stderr: 'ignore', windowsHide: true });
       try { proc.unref?.(); } catch { /* not supported everywhere */ }
       const info = await waitForVersion(port);
       debuggerUrl = info.webSocketDebuggerUrl;

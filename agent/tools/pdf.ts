@@ -7,7 +7,7 @@ import { clip, resolvePath, type ToolContext } from '../tool_support';
 async function hasBin(cmd: string): Promise<boolean> {
   const which = process.platform === 'win32' ? 'where' : 'which';
   try {
-    const proc = Bun.spawn([which, cmd], { stdout: 'ignore', stderr: 'ignore' });
+    const proc = Bun.spawn([which, cmd], { stdout: 'ignore', stderr: 'ignore', windowsHide: true });
     return (await proc.exited) === 0;
   } catch { return false; }
 }
@@ -48,7 +48,7 @@ export function pdfTools(context: ToolContext): ToolSpec[] {
         args.push(abs, '-');
 
         const limit = Math.min(120_000, Math.max(1000, Number(maxChars) || 20_000));
-        const proc = Bun.spawn(['pdftotext', ...args], { stdout: 'pipe', stderr: 'pipe' });
+        const proc = Bun.spawn(['pdftotext', ...args], { stdout: 'pipe', stderr: 'pipe', windowsHide: true });
         const onAbort = () => { try { proc.kill(); } catch {} };
         ctx?.signal?.addEventListener?.('abort', onAbort, { once: true });
         const timer = setTimeout(() => { try { proc.kill(); } catch {} }, 120_000);
