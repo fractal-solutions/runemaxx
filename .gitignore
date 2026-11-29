@@ -5,6 +5,7 @@
 node_modules/
 vendor/rune/
 npm/vendor/
+npm/*.tgz
 
 .env
 .env.*
