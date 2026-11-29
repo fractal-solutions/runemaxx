@@ -15,7 +15,7 @@ if (!existsSync(bin)) {
   console.error('[maxxcode] The release binary may not have been downloaded (postinstall may have been blocked).');
   console.error('[maxxcode] Fix:');
   console.error('  - npm:  npm install -g maxxcode');
-  console.error('  - bun:  bun pm -g trust maxxcode && bun add -g maxxcode');
+  console.error('  - bun:  bun add -g maxxcode && bun pm -g trust maxxcode');
   console.error(`  - manual: node "${installScript}"`);
   process.exit(1);
 }

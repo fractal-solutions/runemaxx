@@ -9,7 +9,7 @@ This package downloads the matching Maxx release binary from GitHub Releases on 
 ```bash
 npm install -g maxxcode
 # or
-bun add -g maxxcode
+bun add -g maxxcode && bun pm -g trust maxxcode
 ```
 
 ## Usage

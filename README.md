@@ -21,7 +21,7 @@ Maxx is published on npm as [`maxxcode`](https://www.npmjs.com/package/maxxcode)
 ```bash
 npm install -g maxxcode
 # or
-bun add -g maxxcode
+bun add -g maxxcode && bun pm -g trust maxxcode
 ```
 
 Run it with:
