@@ -1,5 +1,5 @@
 use rune::{
-    col, color::hex, el, row, text, Color, Cx, El, ScrollSpec, SurfaceFit, TextStyle,
+    col, color::hex, el, row, text, Color, Cx, El, ScrollSpec, SurfaceFit, TextEdit, TextStyle,
 };
 use rune_kit::diff::DiffView;
 use rune_kit::markdown::{Markdown, MarkdownStyle};
@@ -9,24 +9,38 @@ use serde_json::Value;
 
 use crate::state::{
     answer_approval, cancel_delete_project, clear_diagnostics, close_diff, confirm_delete_project,
-    create_project, cycle_approval_mode, delete_session, diagnostics_text, new_session,
-    request_delete_project, request_project_export, retry_turn, save_api_key, save_maxx_home,
-    select_project, select_session, send_prompt, set_approval_mode, set_model, set_provider, stop,
-    tool_label, toggle_auto_approve, toggle_theme, ApprovalMode, ChatMessage, Role, SessionMeta,
-    State, TurnPhase,
+    copy_process_logs, create_project, cycle_approval_mode, delete_session, diagnostics_text,
+    new_session, refresh_process_logs, refresh_processes, remove_mcp_server, remove_process, request_delete_project,
+    toggle_process_expanded,
+    request_project_export, restart_process, retry_turn, save_api_key, save_maxx_home,
+    save_mcp_server, save_timeouts, select_project, select_session, send_prompt, set_approval_mode,
+    set_model, set_provider, set_ui_scale, start_process, stop, stop_process, toggle_auto_approve,
+    toggle_mcp_server, toggle_theme, tool_label, ApprovalMode, ChatMessage, ProcessInfo, Role,
+    SessionMeta, State, TurnPhase,
 };
 
-fn label(_k: &Kit) -> TextStyle {
-    TextStyle::new(10.0, 700.0).tracking(1.2)
+fn scale_text_style(s: TextStyle, scale: f32) -> TextStyle {
+    TextStyle {
+        size: (s.size * scale).round(),
+        line_height: if s.line_height > 0.0 { (s.line_height * scale).round() } else { 0.0 },
+        tracking: s.tracking * scale,
+        ..s
+    }
 }
 
-fn title(_k: &Kit) -> TextStyle {
-    TextStyle::new(18.0, 650.0).tracking(-0.2)
+fn sc(v: f32, k: &Kit) -> f32 { (v * k.ty.ui.size / 13.0).round() }
+
+fn label(k: &Kit) -> TextStyle {
+    TextStyle::new((10.0 * (k.ty.ui.size / 13.0)).round().max(9.0), 700.0).tracking(1.2 * (k.ty.ui.size / 13.0))
+}
+
+fn title(k: &Kit) -> TextStyle {
+    TextStyle::new((18.0 * (k.ty.ui.size / 13.0)).round().max(14.0), 650.0).tracking(-0.2 * (k.ty.ui.size / 13.0))
 }
 
 /// Two flat, opaque themes. The derived palette supplies surfaces and controls; the text
 /// ramp is overridden so even small labels clear 4.5:1 against every surface we paint.
-fn kit(dark: bool) -> Kit {
+fn kit(dark: bool, scale: f32) -> Kit {
     let (bg, fg, accent, muted, faint) = if dark {
         (
             hex("#0B0D10").expect("dark bg"),
@@ -47,6 +61,27 @@ fn kit(dark: bool) -> Kit {
     let mut k = Kit::from_palette(PaletteSeed { bg, fg, accent });
     k.c.text_muted = muted;
     k.c.text_faint = faint;
+    if (scale - 1.0).abs() > f32::EPSILON {
+        k.ty.ui = scale_text_style(k.ty.ui, scale);
+        k.ty.ui_medium = scale_text_style(k.ty.ui_medium, scale);
+        k.ty.ui_compact = scale_text_style(k.ty.ui_compact, scale);
+        k.ty.small = scale_text_style(k.ty.small, scale);
+        k.ty.small_medium = scale_text_style(k.ty.small_medium, scale);
+        k.ty.body = scale_text_style(k.ty.body, scale);
+        k.ty.body_medium = scale_text_style(k.ty.body_medium, scale);
+        k.ty.text_small = scale_text_style(k.ty.text_small, scale);
+        k.ty.text_small_medium = scale_text_style(k.ty.text_small_medium, scale);
+        k.ty.text_xsmall = scale_text_style(k.ty.text_xsmall, scale);
+        k.ty.text_xsmall_medium = scale_text_style(k.ty.text_xsmall_medium, scale);
+        k.ty.mono = scale_text_style(k.ty.mono, scale);
+        k.radius.xs = (k.radius.xs * scale).round();
+        k.radius.sm = (k.radius.sm * scale).round();
+        k.radius.md = (k.radius.md * scale).round();
+        k.radius.lg = (k.radius.lg * scale).round();
+        k.metrics.disclosure_header_height = Some((k.metrics.disclosure_header_height.unwrap_or(32.0) * scale).round());
+        k.metrics.text_area_min_height = Some((k.metrics.text_area_min_height.unwrap_or(80.0) * scale).round());
+        k.metrics.divider_thickness = Some((k.metrics.divider_thickness.unwrap_or(1.0) * scale).max(1.0));
+    }
     k
 }
 
@@ -58,16 +93,17 @@ fn danger(k: &Kit) -> Color { k.c.danger.fg }
 fn success(k: &Kit) -> Color { k.c.success.fg }
 
 fn markdown_style(k: &Kit) -> MarkdownStyle {
+    let s = k.ty.ui.size / 13.0;
     MarkdownStyle::from_kit(k)
         .inline_code_text(accent(k))
-        .body_font(TextStyle { size: 15.0, line_height: 23.0, ..k.ty.body })
-        .code_block_font(TextStyle { size: 13.0, line_height: 20.0, ..k.ty.mono })
+        .body_font(TextStyle { size: (15.0 * s).round(), line_height: (23.0 * s).round(), ..k.ty.body })
+        .code_block_font(TextStyle { size: (13.0 * s).round(), line_height: (20.0 * s).round(), ..k.ty.mono })
 }
 
 fn el_none() -> El { col().h(0.0) }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let k = kit(s.dark);
+    let k = kit(s.dark, s.ui_scale);
 
     let main = col()
         .key("main")
@@ -80,13 +116,45 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .fill(k.c.page),
         )
         .child(header(s, &k))
-        .child(permission_bar(s, &k))
         .child(if s.show_settings { settings(s, &k) } else { el_none() })
         .child(transcript(s, &k).grow(1.0))
         .child(approvals(s, &k))
         .child(diagnostics(s, &k))
         .child(turn_banner(s, &k))
         .child(composer(s, &k));
+
+    let running = s.processes.iter().filter(|p| p.status == "running").count();
+    let failed = s.processes.iter().filter(|p| p.status != "running" && p.exit_code.unwrap_or(0) != 0).count();
+    let process_label = if running > 0 { format!("Processes {running}") } else { "Processes".into() };
+    let processes_btn = Button::new(process_label)
+        .control_size(ControlSize::Small)
+        .variant(if s.show_processes { ButtonVariant::Contrast } else { ButtonVariant::Outline })
+        .on_press(|s: &mut State| {
+            s.show_processes = !s.show_processes;
+            if s.show_processes { refresh_processes(s); }
+        })
+        .build(&k)
+        .key("processes-toggle")
+        .w(if running > 0 { 104.0 } else { 86.0 });
+    let processes_control = {
+        let mut wrap = row().key("processes-wrap").gap(4.0).items_center().child(processes_btn);
+        if running > 0 || failed > 0 {
+            let (badge_bg, badge_fg, badge_text) = if running > 0 {
+                (k.c.success.bg, success(&k), running.to_string())
+            } else {
+                (k.c.danger.bg, danger(&k), "!".into())
+            };
+            wrap = wrap.child(
+                row().key("processes-badge")
+                    .h(18.0).min_w(18.0).px(5.0).radius(9.0)
+                    .items_center().justify_center()
+                    .fill(badge_bg)
+                    .border(1.0, badge_fg)
+                    .child(text(badge_text).font(k.ty.text_xsmall_medium).color(badge_fg)),
+            );
+        }
+        wrap
+    };
 
     let toolbar = Toolbar::new()
         .trailing(
@@ -101,6 +169,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .key("theme-toggle")
                         .w(64.0),
                 )
+                .child(processes_control)
                 .child(
                     Button::new("Controls")
                         .control_size(ControlSize::Small)
@@ -122,6 +191,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 
     if s.diff.is_some() {
         split = split.inspector(&s.inspector, |s: &mut State| &mut s.inspector, diff_pane(s, &k));
+    } else if s.show_processes {
+        split = split.inspector(&s.inspector, |s: &mut State| &mut s.inspector, processes_panel(s, &k));
     }
 
     // One brand only, in the title bar beside the sidebar toggle — never a second copy in the
@@ -204,32 +275,11 @@ fn status_pill(s: &State, k: &Kit) -> El {
         )
 }
 
+/// Combined project header and permission controls to save vertical room.
 fn header(s: &State, k: &Kit) -> El {
-    row()
-        .key("header")
-        .w_full()
-        .h(44.0)
-        .px(20.0)
-        .gap(10.0)
-        .items_center()
-        .fill(k.c.layer_01)
-        .border(1.0, k.c.border_base)
-        .child(text("PROJECT").font(label(k)).color(dim(k)))
-        .child(text(s.cwd.clone()).font(k.ty.mono).color(ink(k)).truncate_middle().shrink())
-        .child(row().grow(1.0))
-        .child(
-            row().key("home-chip").padding(4.0).px(9.0).radius(7.0)
-                .fill(k.c.layer_02)
-                .border(1.0, k.c.border_base)
-                .child(text(format!("MAXX · {}", s.projects.len())).font(k.ty.small).color(soft(k))),
-        )
-}
-
-/// Always visible: the user should never have to open a panel to see or change permissions.
-fn permission_bar(s: &State, k: &Kit) -> El {
     let mode = s.selected_mode();
     let waiting = s.approvals.len();
-    let modes = row().key("approval-modes").gap(6.0).items_center().children([
+    let modes = row().key("approval-modes").gap(4.0).items_center().children([
         ApprovalMode::Ask,
         ApprovalMode::Auto,
         ApprovalMode::Locked,
@@ -240,26 +290,35 @@ fn permission_bar(s: &State, k: &Kit) -> El {
             .on_press(move |s: &mut State| set_approval_mode(s, m))
             .build(k)
             .key(format!("approval-mode-{}", m.label()))
-            .w(58.0)
+            .w(54.0)
     }));
 
     row()
-        .key("permissions")
+        .key("header")
         .w_full()
-        .h(42.0)
-        .px(20.0)
+        .h(sc(46.0, k))
+        .px(16.0)
         .gap(10.0)
         .items_center()
         .fill(k.c.layer_01)
         .border(1.0, k.c.border_base)
+        .child(text("PROJECT").font(label(k)).color(dim(k)))
+        .child(text(s.cwd.clone()).font(k.ty.mono).color(ink(k)).max_w(360.0).truncate_middle().shrink())
+        .child(
+            row().key("home-chip").padding(3.0).px(8.0).radius(7.0)
+                .fill(k.c.layer_02)
+                .border(1.0, k.c.border_base)
+                .child(text(format!("MAXX · {}", s.projects.len())).font(k.ty.text_xsmall_medium).color(soft(k))),
+        )
+        .child(row().grow(1.0))
         .child(text("PERMISSIONS").font(label(k)).color(dim(k)))
         .child(modes)
-        .child(text(mode.detail()).font(k.ty.small).color(soft(k)).truncate_middle().shrink())
-        .child(row().grow(1.0))
         .child(
-            text(if waiting > 0 { format!("{waiting} waiting") } else { "No pending requests".into() })
-                .font(k.ty.small_medium)
-                .color(if waiting > 0 { danger(k) } else { soft(k) }),
+            text(if waiting > 0 { format!("{waiting} waiting") } else { mode.detail().to_string() })
+                .font(k.ty.small)
+                .color(if waiting > 0 { danger(k) } else { soft(k) })
+                .max_w(220.0)
+                .truncate_middle(),
         )
 }
 
@@ -523,8 +582,32 @@ fn project_panel(s: &State, k: &Kit) -> El {
         .child(body)
 }
 
+fn ui_scale_settings(s: &State, k: &Kit) -> El {
+    let current = (s.ui_scale * 100.0).round() as i32;
+    let presets: [(i32, f32); 5] = [(85, 0.85), (95, 0.95), (100, 1.0), (115, 1.15), (130, 1.30)];
+    let mut scale_row = row().key("ui-scale-presets").gap(6.0).items_center().flex_wrap();
+    for (pct, value) in presets {
+        let selected = (current - pct).abs() <= 2;
+        scale_row = scale_row.child(
+            Button::new(format!("{pct}%"))
+                .control_size(ControlSize::Small)
+                .variant(if selected { ButtonVariant::Contrast } else { ButtonVariant::Outline })
+                .on_press(move |s: &mut State| set_ui_scale(s, value))
+                .build(k)
+                .key(format!("ui-scale-{pct}"))
+                .w(52.0),
+        );
+    }
+    row().key("ui-scale-row").w_full().min_w(0.0).gap(8.0).items_center()
+        .child(text("DISPLAY").font(label(k)).color(dim(k)))
+        .child(text(format!("UI scale {current}%")).font(k.ty.small).color(soft(k)))
+        .child(scale_row)
+        .child(row().grow(1.0))
+        .child(text("Font size / zoom").font(k.ty.small).color(dim(k)).truncate_middle())
+}
+
 fn settings(s: &State, k: &Kit) -> El {
-    let mut providers = row().key("providers").gap(6.0).items_center().flex_wrap()
+    let mut providers = row().key("providers").gap(5.0).items_center().flex_wrap()
         .children(s.providers.iter().map(|p| {
             let provider = p.id.clone();
             Button::new(p.label.clone())
@@ -557,87 +640,211 @@ fn settings(s: &State, k: &Kit) -> El {
         .key("controls")
         .w_full()
         .min_w(0.0)
-        .padding(12.0)
-        .gap(9.0)
+        .max_h(280.0)
+        .scroll(ScrollSpec::default())
+        .padding(10.0)
+        .gap(7.0)
         .radius(10.0)
         .fill(k.c.layer_02)
         .border(1.0, k.c.border_base)
         .child(
-            row().w_full().min_w(0.0).items_center().gap(8.0)
+            row().w_full().min_w(0.0).items_center().gap(6.0)
                 .child(text("MODEL").font(label(k)).color(dim(k)))
                 .child(providers.grow(1.0).min_w(0.0).shrink())
                 .child(
-                    row().padding(4.0).px(8.0).radius(6.0)
+                    row().padding(3.0).px(7.0).radius(6.0)
                         .fill(if key_ready { k.c.success.bg } else { k.c.danger.bg })
                         .border(1.0, if key_ready { success(k) } else { danger(k) })
-                        .child(
-                            text(if key_ready { "KEY READY" } else { "KEY NEEDED" })
-                                .font(label(k))
-                                .color(if key_ready { success(k) } else { danger(k) }),
-                        ),
+                        .child(text(if key_ready { "KEY READY" } else { "KEY NEEDED" }).font(label(k)).color(if key_ready { success(k) } else { danger(k) })),
                 ),
         )
         .child(
-            row().w_full().min_w(0.0).gap(8.0).items_center()
+            row().w_full().min_w(0.0).gap(6.0).items_center()
                 .child(
                     TextArea::new(&s.api_key_edit)
                         .label("API key")
                         .placeholder(if s.has_key { "Stored · paste to replace" } else { "Paste API key" })
-                        .secure()
-                        .plain()
-                        .width(None)
-                        .rows(1)
+                        .secure().plain().width(None).rows(1)
                         .on_edit(|s: &mut State| &mut s.api_key_edit)
                         .build(k)
                         .key("api-key")
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .shrink(),
+                        .grow(1.0).min_w(0.0).shrink(),
                 )
-                .child(
-                    Button::new("Save key").control_size(ControlSize::Small)
-                        .on_press(save_api_key).build(k).key("save-key").w(72.0),
-                ),
+                .child(Button::new("Save key").control_size(ControlSize::Small).on_press(save_api_key).build(k).key("save-key").w(72.0)),
         )
         .child(
-            row().w_full().min_w(0.0).gap(8.0).items_center()
+            row().w_full().min_w(0.0).gap(6.0).items_center()
                 .child(text("MAXX HOME").font(label(k)).color(dim(k)))
                 .child(
                     TextArea::new(&s.maxx_home_edit)
                         .label("Projects folder")
                         .placeholder(&s.maxx_home)
-                        .plain()
-                        .width(None)
-                        .rows(1)
+                        .plain().width(None).rows(1)
                         .on_edit(|s: &mut State| &mut s.maxx_home_edit)
                         .build(k)
                         .key("maxx-home")
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .shrink(),
+                        .grow(1.0).min_w(0.0).shrink(),
                 )
-                .child(
-                    Button::new("Set folder").control_size(ControlSize::Small)
-                        .on_press(save_maxx_home).build(k).key("set-home").w(78.0),
-                ),
+                .child(Button::new("Set folder").control_size(ControlSize::Small).on_press(save_maxx_home).build(k).key("set-home").w(78.0)),
         )
+        .child(ui_scale_settings(s, k))
+        .child(timeout_settings(s, k))
+        .child(mcp_settings(s, k))
         .child(
-            row().w_full().min_w(0.0).gap(10.0).items_center()
+            row().w_full().min_w(0.0).gap(8.0).items_center()
                 .child(text("DEFAULT").font(label(k)).color(dim(k)))
                 .child(cycle_approval_mode_button(s, k))
-                .child(
-                    text(format!("New sessions start in {} mode.", if s.auto_approve { "Auto" } else { "Ask" }))
-                        .font(k.ty.small).color(soft(k)).truncate_middle().shrink(),
-                )
+                .child(text(format!("New sessions start in {}.", if s.auto_approve { "Auto" } else { "Ask" })).font(k.ty.small).color(soft(k)).truncate_middle().shrink())
                 .child(row().grow(1.0))
                 .child(
                     Button::new(if s.auto_approve { "Default · Auto" } else { "Default · Ask" })
-                        .control_size(ControlSize::Small)
-                        .variant(ButtonVariant::Outline)
-                        .on_press(toggle_auto_approve)
-                        .build(k)
-                        .key("default-approval"),
+                        .control_size(ControlSize::Small).variant(ButtonVariant::Outline)
+                        .on_press(toggle_auto_approve).build(k).key("default-approval"),
                 ),
+        )
+}
+
+fn edit_llm_idle(s: &mut State) -> &mut TextEdit { &mut s.llm_idle_edit }
+fn edit_tool_timeout(s: &mut State) -> &mut TextEdit { &mut s.tool_timeout_edit }
+fn edit_approval_timeout(s: &mut State) -> &mut TextEdit { &mut s.approval_timeout_edit }
+fn edit_web_timeout(s: &mut State) -> &mut TextEdit { &mut s.web_timeout_edit }
+fn edit_browser_timeout(s: &mut State) -> &mut TextEdit { &mut s.browser_timeout_edit }
+fn edit_mcp_timeout(s: &mut State) -> &mut TextEdit { &mut s.mcp_timeout_edit }
+fn edit_title_timeout(s: &mut State) -> &mut TextEdit { &mut s.title_timeout_edit }
+
+fn ms_input(caption: &str, edit: &TextEdit, key: &str, on_edit: fn(&mut State) -> &mut TextEdit, k: &Kit) -> El {
+    col().gap(3.0)
+        .child(text(caption).font(label(k)).color(dim(k)).truncate_middle())
+        .child(
+            TextInput::new(edit)
+                .label("ms")
+                .placeholder("120000")
+                .on_edit(on_edit)
+                .on_submit(|s, _tx| save_timeouts(s))
+                .build(k)
+                .key(key)
+                .w(92.0),
+        )
+}
+
+fn timeout_settings(s: &State, k: &Kit) -> El {
+    col().key("timeout-settings").w_full().min_w(0.0).gap(6.0)
+        .padding(8.0)
+        .radius(8.0)
+        .fill(k.c.layer_01)
+        .border(1.0, k.c.border_base)
+        .child(
+            row().w_full().min_w(0.0).gap(8.0).items_center()
+                .child(text("TIMEOUTS").font(label(k)).color(dim(k)))
+                .child(text("ms · bounded").font(k.ty.small).color(soft(k)).truncate_middle().shrink())
+                .child(row().grow(1.0))
+                .child(
+                    Button::new("Save").control_size(ControlSize::Small)
+                        .variant(ButtonVariant::Outline)
+                        .on_press(save_timeouts)
+                        .build(k)
+                        .key("save-timeouts")
+                        .w(56.0),
+                ),
+        )
+        .child(
+            row().key("timeout-grid").w_full().min_w(0.0).gap(6.0).flex_wrap()
+                .child(ms_input("LLM idle", &s.llm_idle_edit, "timeout-llm", edit_llm_idle, k))
+                .child(ms_input("Tool default", &s.tool_timeout_edit, "timeout-tool", edit_tool_timeout, k))
+                .child(ms_input("Approval", &s.approval_timeout_edit, "timeout-approval", edit_approval_timeout, k))
+                .child(ms_input("Web", &s.web_timeout_edit, "timeout-web", edit_web_timeout, k))
+                .child(ms_input("Browser", &s.browser_timeout_edit, "timeout-browser", edit_browser_timeout, k))
+                .child(ms_input("MCP", &s.mcp_timeout_edit, "timeout-mcp", edit_mcp_timeout, k))
+                .child(ms_input("Title", &s.title_timeout_edit, "timeout-title", edit_title_timeout, k)),
+        )
+        .child(
+            row().w_full().min_w(0.0).gap(6.0).items_center()
+                .child(text("OVERRIDES").font(label(k)).color(dim(k)))
+                .child(
+                    TextInput::new(&s.timeout_overrides_edit)
+                        .label("Per-tool ms")
+                        .placeholder("{\"repo_shell\":300000}")
+                        .on_edit(|s: &mut State| &mut s.timeout_overrides_edit)
+                        .on_submit(|s, _tx| save_timeouts(s))
+                        .build(k)
+                        .key("timeout-overrides")
+                        .grow(1.0).min_w(0.0).shrink(),
+                ),
+        )
+}
+
+fn mcp_settings(s: &State, k: &Kit) -> El {
+    let mut list = col().key("mcp-server-list").w_full().min_w(0.0).gap(5.0);
+    for server in &s.mcp_servers {
+        let id = server.id.clone();
+        let remove_id = server.id.clone();
+        let toggle_id = server.id.clone();
+        let scopes = if server.permissions.is_empty() { "none".into() } else { server.permissions.join(", ") };
+        let env_refs = if server.env_ref_keys.is_empty() { "none".into() } else { server.env_ref_keys.join(", ") };
+        list = list.child(
+            col().key(format!("mcp-server-{}", server.id)).w_full().min_w(0.0).gap(3.0)
+                .padding(8.0)
+                .radius(8.0)
+                .fill(k.c.layer_01)
+                .border(1.0, k.c.border_base)
+                .child(
+                    row().w_full().min_w(0.0).gap(6.0).items_center()
+                        .child(el().size(7.0, 7.0).radius(4.0).fill(if server.enabled { success(k) } else { dim(k) }))
+                        .child(text(server.id.clone()).font(k.ty.small_medium).color(ink(k)).truncate_middle().shrink())
+                        .child(text(format!("{} {}", server.command, server.args.join(" "))).font(k.ty.mono).color(soft(k)).truncate_middle().shrink())
+                        .child(row().grow(1.0))
+                        .child(text(if server.enabled { "ON" } else { "OFF" }).font(label(k)).color(if server.enabled { success(k) } else { dim(k) }))
+                        .child(
+                            Button::new(if server.enabled { "Disable" } else { "Enable" })
+                                .control_size(ControlSize::Small).variant(ButtonVariant::Outline)
+                                .on_press(move |s: &mut State| toggle_mcp_server(s, toggle_id.clone()))
+                                .build(k)
+                                .key(format!("mcp-toggle-{}", id))
+                                .w(60.0),
+                        )
+                        .child(
+                            Button::new("×")
+                                .control_size(ControlSize::Small).variant(ButtonVariant::Ghost)
+                                .on_press(move |s: &mut State| remove_mcp_server(s, remove_id.clone()))
+                                .build(k)
+                                .key(format!("mcp-remove-{}", id))
+                                .w(24.0),
+                        ),
+                )
+                .child(text(format!("Scopes: {scopes} · Env refs: {env_refs}")).font(k.ty.text_xsmall).color(soft(k)).truncate_middle().min_w(0.0).shrink()),
+        );
+    }
+    if s.mcp_servers.is_empty() {
+        list = list.child(
+            text("No MCP servers. Add one below; env refs never display values.")
+                .font(k.ty.small).color(soft(k)).w_full().min_w(0.0).wrap().max_lines(2),
+        );
+    }
+
+    col().key("mcp-settings").w_full().min_w(0.0).gap(6.0)
+        .padding(8.0)
+        .radius(8.0)
+        .fill(k.c.layer_01)
+        .border(1.0, k.c.border_base)
+        .child(
+            row().w_full().min_w(0.0).gap(8.0).items_center()
+                .child(text("MCP SERVERS").font(label(k)).color(dim(k)))
+                .child(text(format!("{:02}", s.mcp_servers.len())).font(k.ty.small).color(soft(k)))
+                .child(row().grow(1.0))
+                .child(text("Env refs stay secret").font(k.ty.small).color(soft(k)).truncate_middle().shrink()),
+        )
+        .child(
+            text("Add stdio MCP servers. Command + args start the server; Scopes are comma-separated permissions (e.g. repo:read,network). Secrets are passed via env ref keys configured in the agent environment, never shown here.")
+                .font(k.ty.text_xsmall).color(soft(k)).w_full().min_w(0.0).wrap(),
+        )
+        .child(list)
+        .child(
+            row().key("mcp-add").w_full().min_w(0.0).gap(5.0).flex_wrap()
+                .child(TextInput::new(&s.mcp_name_edit).label("Name").placeholder("odoo").on_edit(|s: &mut State| &mut s.mcp_name_edit).on_submit(|s, _tx| save_mcp_server(s)).build(k).key("mcp-name").w(96.0))
+                .child(TextInput::new(&s.mcp_command_edit).label("Command").placeholder("bun").on_edit(|s: &mut State| &mut s.mcp_command_edit).on_submit(|s, _tx| save_mcp_server(s)).build(k).key("mcp-command").grow(1.0).min_w(110.0).shrink())
+                .child(TextInput::new(&s.mcp_args_edit).label("Args").placeholder("run mcp/odoo.ts").on_edit(|s: &mut State| &mut s.mcp_args_edit).on_submit(|s, _tx| save_mcp_server(s)).build(k).key("mcp-args").grow(1.0).min_w(110.0).shrink())
+                .child(TextInput::new(&s.mcp_permissions_edit).label("Scopes").placeholder("repo:read,network").on_edit(|s: &mut State| &mut s.mcp_permissions_edit).on_submit(|s, _tx| save_mcp_server(s)).build(k).key("mcp-permissions").w(140.0))
+                .child(Button::new("Add").control_size(ControlSize::Small).variant(ButtonVariant::Contrast).on_press(save_mcp_server).build(k).key("mcp-add-server").w(54.0)),
         )
 }
 
@@ -774,6 +981,10 @@ fn field(value: &Value, key: &str) -> String {
     value.get(key).and_then(Value::as_str).unwrap_or("").to_owned()
 }
 
+fn bool_value_key(value: &Value, key: &str) -> bool {
+    value.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
 fn short(value: &str, max: usize) -> String {
     let mut out: String = value.chars().take(max).collect();
     if value.chars().count() > max {
@@ -858,6 +1069,13 @@ fn tool_args_label(name: &str, args: &Value) -> String {
             if task.is_empty() { "Verify changes".into() } else { format!("Verify changes + task {task}") }
         }
         "checkpoint" => format!("Checkpoint {}", if field(args, "action").is_empty() { "save".into() } else { field(args, "action") }),
+        "process_start" => format!("Start background {}", short(&field(args, "command"), 120)),
+        "process_list" => if bool_value_key(args, "all") { "List all background processes".into() } else { "List this session's processes".into() },
+        "process_logs" => format!("Tail process {}", short(&field(args, "processId"), 18)),
+        "process_wait" => format!("Wait for process {}", short(&field(args, "processId"), 18)),
+        "process_stop" => format!("Stop process {}", short(&field(args, "processId"), 18)),
+        "process_restart" => format!("Restart process {}", short(&field(args, "processId"), 18)),
+        _ if name.starts_with("mcp_") => format!("Call MCP tool {}", short(&name[4..].replace('_', " "), 80)),
         _ => tool_label(name),
     }
 }
@@ -918,6 +1136,21 @@ fn tool_result_label(name: &str, result: Option<&Value>) -> String {
         "browser_close" => "Browser closed".into(),
         "verify_change" => short(&field(result, "verdict"), 180),
         "checkpoint" => format!("Checkpoint {} saved ({} message{})", field(result, "name"), number_field(result, "messages"), if number_field(result, "messages") == 1 { "" } else { "s" }),
+        "process_start" => {
+            let url = field(result, "url");
+            format!(
+                "Started {} · PID {}{}",
+                field(result, "name"),
+                number_field(result, "pid"),
+                if url.is_empty() { String::new() } else { format!(" · {url}") },
+            )
+        }
+        "process_list" => format!("{} process{} tracked", number_field(result, "count"), if number_field(result, "count") == 1 { "" } else { "es" }),
+        "process_logs" => format!("Read {} log lines", field_count(result, "lines")),
+        "process_wait" => format!("Process {} is {}", field(result, "name"), field(result, "status")),
+        "process_stop" => format!("Stopped process {}", field(result, "name")),
+        "process_restart" => format!("Restarted {} · PID {}", field(result, "name"), number_field(result, "pid")),
+        _ if name.starts_with("mcp_") => short(&field(result, "text"), 180),
         // Unknown tools still get a sentence, never a blob of JSON in the chat.
         _ => "Completed".into(),
     }
@@ -1018,6 +1251,232 @@ fn diagnostics(s: &State, k: &Kit) -> El {
                     .w_full().min_w(0.0).truncate_middle().selectable(true),
             ),
     )
+}
+
+fn elapsed(ms: u64) -> String {
+    if ms < 60_000 { format!("{}s", ms / 1_000) }
+    else if ms < 3_600_000 { format!("{}m {}s", ms / 60_000, (ms % 60_000) / 1_000) }
+    else { format!("{}h {}m", ms / 3_600_000, (ms % 3_600_000) / 60_000) }
+}
+
+fn process_badge(text_value: String, fg: Color, bg: Color, border: Color, k: &Kit) -> El {
+    row().h(sc(18.0, k)).px(sc(6.0, k)).radius(sc(9.0, k)).items_center()
+        .fill(bg).border(1.0, border)
+        .child(text(text_value).font(k.ty.text_xsmall_medium).color(fg))
+}
+
+fn process_card(process: &ProcessInfo, expanded: bool, k: &Kit) -> El {
+    let stop_id = process.id.clone();
+    let restart_id = process.id.clone();
+    let remove_id = process.id.clone();
+    let toggle_id = process.id.clone();
+    let refresh_id = process.id.clone();
+    let copy_id = process.id.clone();
+    let copy_url = process.url.clone();
+    let running = process.status == "running";
+    let failed = !running && process.exit_code.unwrap_or(0) != 0;
+    let tone = if running { success(k) } else if failed { danger(k) } else { dim(k) };
+    let name = if process.name.is_empty() { process.command.clone() } else { process.name.clone() };
+    let status_label = if running { "RUNNING".to_string() } else if let Some(code) = process.exit_code { format!("EXIT {code}") } else { process.status.to_uppercase() };
+
+    let mut badges = row().w_full().min_w(0.0).gap(4.0).items_center().flex_wrap()
+        .child(process_badge(status_label, tone, if running { k.c.success.bg } else if failed { k.c.danger.bg } else { k.c.layer_01 }, tone, k))
+        .child(process_badge(format!("PID {}", process.pid), soft(k), k.c.layer_01, k.c.border_base, k))
+        .child(process_badge(elapsed(process.elapsed_ms), soft(k), k.c.layer_01, k.c.border_base, k));
+    if !process.url.is_empty() {
+        badges = badges.child(process_badge("URL".into(), accent(k), k.c.info.bg, accent(k), k));
+    }
+
+    let action_btn = if running {
+        Button::new("Stop").control_size(ControlSize::Small)
+            .variant(ButtonVariant::Danger)
+            .on_press(move |s: &mut State| stop_process(s, stop_id.clone()))
+            .build(k)
+            .key(format!("process-stop-{}", process.id))
+            .w(46.0)
+    } else {
+        Button::new("Remove").control_size(ControlSize::Small)
+            .variant(ButtonVariant::Outline)
+            .on_press(move |s: &mut State| remove_process(s, remove_id.clone()))
+            .build(k)
+            .key(format!("process-remove-{}", process.id))
+            .w(62.0)
+    };
+
+    let tail = process.tail.trim();
+    let preview = if tail.is_empty() {
+        "No output yet.".to_string()
+    } else {
+        let lines: Vec<&str> = tail.lines().rev().take(2).collect::<Vec<_>>().into_iter().rev().collect();
+        lines.join("\n")
+    };
+    let log_h = if expanded { sc(180.0, k) } else { sc(44.0, k) };
+    let log_body = col().key(format!("process-logs-{}", process.id))
+        .w_full().min_w(0.0).h(log_h).min_h(0.0)
+        .padding(7.0).radius(6.0)
+        .fill(k.c.layer_01).border(1.0, k.c.border_base)
+        .scroll(if expanded { ScrollSpec::stick_bottom() } else { ScrollSpec::default() })
+        .child(
+            text(if expanded { process.tail.clone() } else { preview })
+                .font(k.ty.mono)
+                .color(if tail.is_empty() { dim(k) } else { ink(k) })
+                .w_full().min_w(0.0).wrap().selectable(true),
+        );
+
+    let mut card = col().key(format!("process-{}", process.id)).w_full().min_w(0.0).gap(6.0)
+        .padding(8.0)
+        .radius(8.0)
+        .fill(k.c.layer_02)
+        .border(1.0, if running { k.c.border_strong } else { k.c.border_base })
+        .child(
+            row().w_full().min_w(0.0).gap(6.0).items_center()
+                .child(el().size(7.0, 7.0).radius(4.0).fill(tone))
+                .child(text(name).font(k.ty.small_medium).color(ink(k)).truncate_middle().shrink())
+                .child(row().grow(1.0))
+                .child(
+                    Button::new(if expanded { "Hide logs" } else { "Logs" })
+                        .control_size(ControlSize::Small)
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(move |s: &mut State| {
+                            let opening = !s.expanded_processes.contains(&toggle_id);
+                            toggle_process_expanded(s, toggle_id.clone());
+                            if opening { refresh_process_logs(s, toggle_id.clone()); }
+                        })
+                        .build(k)
+                        .key(format!("process-toggle-{}", process.id))
+                        .w(if expanded { 72.0 } else { 50.0 }),
+                )
+                .child(
+                    Button::new("Restart").control_size(ControlSize::Small)
+                        .variant(ButtonVariant::Outline)
+                        .on_press(move |s: &mut State| restart_process(s, restart_id.clone()))
+                        .build(k)
+                        .key(format!("process-restart-{}", process.id))
+                        .w(58.0),
+                )
+                .child(action_btn),
+        )
+        .child(badges)
+        .child(
+            text(process.command.clone()).font(k.ty.mono).color(soft(k))
+                .w_full().min_w(0.0).truncate_middle().selectable(true),
+        );
+
+    if !process.url.is_empty() {
+        card = card.child(
+            row().w_full().min_w(0.0).gap(6.0).items_center()
+                .child(text(process.url.clone()).font(k.ty.text_xsmall).color(accent(k)).truncate_middle().shrink().selectable(true))
+                .child(row().grow(1.0))
+                .child(
+                    Button::new("Copy URL").control_size(ControlSize::Small)
+                        .variant(ButtonVariant::Ghost)
+                        .on_press_tx(move |_s: &mut State, tx| tx.copy(copy_url.clone()))
+                        .build(k)
+                        .key(format!("process-url-copy-{}", process.id))
+                        .w(66.0),
+                ),
+        );
+    }
+
+    card = card.child(log_body);
+    if expanded {
+        card = card.child(
+            row().w_full().min_w(0.0).gap(6.0).items_center()
+                .child(text(process.cwd.clone()).font(k.ty.text_xsmall).color(dim(k)).truncate_middle().shrink())
+                .child(row().grow(1.0))
+                .child(
+                    Button::new("Refresh").control_size(ControlSize::Small)
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(move |s: &mut State| refresh_process_logs(s, refresh_id.clone()))
+                        .build(k)
+                        .key(format!("process-refresh-{}", process.id))
+                        .w(60.0),
+                )
+                .child(
+                    Button::new("Copy logs").control_size(ControlSize::Small)
+                        .variant(ButtonVariant::Ghost)
+                        .on_press_tx(move |s: &mut State, tx| copy_process_logs(s, tx, copy_id.clone()))
+                        .build(k)
+                        .key(format!("process-copy-{}", process.id))
+                        .w(72.0),
+                ),
+        );
+    }
+    card
+}
+
+fn processes_panel(s: &State, k: &Kit) -> El {
+    let running = s.processes.iter().filter(|p| p.status == "running").count();
+    let mut list = col().key("process-list").w_full().min_w(0.0).grow(1.0).min_h(0.0).gap(8.0).scroll(ScrollSpec::default());
+    if s.processes.is_empty() {
+        list = list.child(
+            text("No background processes. Start one below or ask Maxx to use process_start.")
+                .font(k.ty.small).color(soft(k)).w_full().min_w(0.0).wrap(),
+        );
+    }
+    for process in &s.processes {
+        let expanded = s.expanded_processes.contains(&process.id);
+        list = list.child(process_card(process, expanded, k));
+    }
+
+    col()
+        .key("processes-pane")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .fill(k.c.page)
+        .child(
+            row().key("processes-header").w_full().h(sc(52.0, k)).px(14.0).gap(8.0).items_center()
+                .child(text("PROCESSES").font(label(k)).color(dim(k)))
+                .child(process_badge(format!("{}", s.processes.len()), soft(k), k.c.layer_01, k.c.border_base, k))
+                .child(if running > 0 { process_badge(format!("{running} running"), success(k), k.c.success.bg, success(k), k) } else { el_none() })
+                .child(row().grow(1.0))
+                .child(
+                    Button::new("Refresh").control_size(ControlSize::Small)
+                        .variant(ButtonVariant::Outline)
+                        .on_press(refresh_processes)
+                        .build(k)
+                        .key("process-refresh")
+                        .w(66.0),
+                )
+                .child(
+                    Button::new("Close").control_size(ControlSize::Small)
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(|s: &mut State| s.show_processes = false)
+                        .build(k)
+                        .key("process-close")
+                        .w(54.0),
+                ),
+        )
+        .child(list.padding(10.0))
+        .child(
+            col().key("process-start-wrap").w_full().min_w(0.0).gap(6.0).padding(10.0)
+                .border(1.0, k.c.border_base)
+                .child(
+                    row().key("process-start").w_full().min_w(0.0).gap(6.0).items_center()
+                        .child(
+                            TextInput::new(&s.process_command_edit)
+                                .label("Background command")
+                                .placeholder("bun run dev -- --port 5173")
+                                .on_edit(|s: &mut State| &mut s.process_command_edit)
+                                .on_submit(|s, _tx| start_process(s))
+                                .build(k)
+                                .key("process-command")
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .shrink(),
+                        )
+                        .child(
+                            Button::new("Start").control_size(ControlSize::Small)
+                                .variant(ButtonVariant::Contrast)
+                                .on_press(start_process)
+                                .build(k)
+                                .key("process-start-button")
+                                .w(56.0),
+                        ),
+                )
+                .child(text("Public binds like 0.0.0.0 still require a gate when started by the model.").font(k.ty.text_xsmall).color(dim(k)).w_full().min_w(0.0).wrap()),
+        )
 }
 
 /// Always-on, explicit turn state. A timeout must never leave the user guessing whether

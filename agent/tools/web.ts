@@ -3,6 +3,11 @@ import { ToolSpec } from '@fractal-solutions/qflow/tool-spec';
 import { clip, decodeEntities, stripTags, type ToolContext } from '../tool_support';
 
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 MaxxAgent/1.0';
+let webTimeoutMs = 30_000;
+
+export function setWebTimeout(ms: number): void {
+  webTimeoutMs = Number.isFinite(ms) && ms > 0 ? Math.floor(ms) : 30_000;
+}
 
 interface SearchHit {
   title: string;
@@ -17,7 +22,7 @@ interface PageOutcome {
   hits: SearchHit[];
 }
 
-async function requestText(url: string, init: RequestInit = {}, timeoutMs = 12000): Promise<string> {
+async function requestText(url: string, init: RequestInit = {}, timeoutMs = webTimeoutMs): Promise<string> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -248,7 +253,7 @@ export function webTools(context: ToolContext): ToolSpec[] {
         }
         if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('Only http(s) URLs are allowed.');
         await context.approve('web_fetch', { url: value }, `Fetch ${parsed.host}`, value, { key: value });
-        const body = await requestText(value, {}, 15000);
+        const body = await requestText(value, {}, webTimeoutMs);
         const text = stripTags(body);
         return { url: value, title: (body.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? '').trim(), text: clip(text, Math.min(60_000, Number(maxChars) || 12_000)) };
       },

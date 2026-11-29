@@ -32,7 +32,10 @@ Prefer a specific agent build? Set `QFLOW_AGENT` to its path; point it at a `.ts
 - **Project workspaces** under one MAXX folder; switch, ZIP-export, and typed-confirm delete from the sidebar.
 - **Context-aware session titles** based on the result of the first turn, so the sidebar stays scannable.
 - **Per-session approval modes** — Ask, Auto, and Locked — with destructive commands always gated.
-- **36 qflow tools** for repository work, keyless web search, SQLite, browser/UI testing, verification, and checkpoints.
+- **42 qflow tools** for repository work, keyless web search, SQLite, browser/UI testing, verification, checkpoints, and long-running processes.
+- **Process panel** for dev servers and watchers: list, tail, stop, restart, and detected URLs/ports.
+- **MCP server loading** from settings into the same qflow registry, with declared scopes and hidden secrets.
+- **Settable, bounded timeouts** for LLM idle, tools, approvals, web, browser, MCP, and title generation.
 - **Built-in diff viewer** for file writes and edits.
 - **Provider switching** from the app; API keys stay local and are never shown back in the UI.
 - **Clear turn states** — READY, RUNNING, RETRYING, WAITING, STOPPED — with honest retry behavior.
@@ -107,9 +110,59 @@ Approval cards line up with diagnostics cards, and both are padded away from the
 
 ### Providers and keys
 
-Open **Controls** in the toolbar to change provider, model, API key, theme, and MAXX home. Supported presets include DeepSeek, OpenAI, OpenAI-compatible endpoints, OpenRouter, Anthropic, and Ollama. Custom base URLs can be set in `.env`. Settings persist at `~/.runemaxx/settings.json`, outside your project folders.
+Open **Controls** in the toolbar to change provider, model, API key, theme, and MAXX home. Supported presets include DeepSeek, OpenAI, OpenAI-compatible endpoints, OpenRouter, Anthropic, and Ollama. Custom base URLs can be set in `.env`. Settings persist at `~/.runemaxx/settings.json`, outside your project folders. That file also stores timeout settings and MCP server configuration. Secret env-ref values are never written there by the UI; only server metadata and env-ref key names are stored.
 
 The API key is stored locally and is never returned by the agent’s public configuration response.
+
+### Timeouts
+
+The **Controls** panel has a **TIMEOUTS** card. Every value is in milliseconds and is clamped by the agent, so a mistaken setting cannot hang a turn:
+
+| Setting | Default | What it bounds |
+| --- | --- | --- |
+| LLM idle | `1800000` | Time between streamed model bytes; resets on every byte. |
+| Tool default | `120000` | Hard limit for one-shot qflow tool calls. |
+| Approval wait | `300000` | How long a tool waits for a human approval card. |
+| Web | `30000` | Keyless search and page fetch network deadline. |
+| Browser | `60000` | Chrome/Edge DevTools connect and command deadline. |
+| MCP | `60000` | MCP initialize, tool list, and tool call deadline. |
+| Title | `8000` | Best-effort session title generation. |
+
+`OVERRIDES` accepts a JSON object such as `{"repo_shell":300000}`. Keys can be exact tool names or prefixes such as `repo_`; the longest match wins. One-shot tools always keep a finite limit. Only a command started explicitly as a background process is allowed to run past a turn.
+
+### MCP servers
+
+Use the **MCP SERVERS** card in **Controls** to add, enable, disable, or remove a stdio MCP server. Give it a unique name, a command, arguments, and the scopes it declares:
+
+| Scope | Allows |
+| --- | --- |
+| `repo:read` | Read-only repository and MCP tools. |
+| `repo:write` | Repository mutations and other write-like MCP tools. |
+| `network` | Network reads and calls. |
+| `shell` | Shell-like MCP calls. |
+| `browser` | Browser reads. |
+
+Maxx launches the command locally, speaks newline-delimited JSON-RPC over stdio, and registers each advertised tool as `mcp_<server>_<tool>` in the qflow registry. Scopes are enforced before every MCP call; write-like calls follow the session approval mode. Only add servers you trust — they run with the agent’s local privileges.
+
+Secrets are **references, not values**. The UI only ever sees `envRefKeys`; it never renders the value behind a reference. To give an MCP server a secret, add an entry to `~/.runemaxx/settings.json` after creating the server in the UI:
+
+```json
+{
+  "mcpServers": [
+    {
+      "id": "odoo",
+      "command": "bun",
+      "args": ["run", "mcp/odoo.ts"],
+      "cwd": "",
+      "permissions": ["repo:read", "network"],
+      "envRefs": { "ODOO_TOKEN": "ODOO_API_TOKEN" },
+      "enabled": true
+    }
+  ]
+}
+```
+
+Here `ODOO_TOKEN` is the variable name passed to the MCP child, and `ODOO_API_TOKEN` is the secret already present in the agent environment. The UI will show `ODOO_TOKEN` as an env ref key, never its contents. Changes to the server list are preserved by the agent when the UI sends settings back, so adding an `envRefs` map this way survives later UI edits.
 
 ### Themes and window icon
 
@@ -137,7 +190,7 @@ Agent stderr and protocol errors appear in the in-app **Diagnostics** card with 
 
 ## Tools
 
-Maxx exposes 36 tools through one qflow `ToolRegistry`. The same tool contracts produce the LLM schemas, the approval rules, and the clickable summaries in the chat.
+Maxx exposes 42 built-in tools through one qflow `ToolRegistry`, plus any `mcp_<server>_<tool>` loaded from configured MCP servers. The same tool contracts produce the LLM schemas, the approval rules, and the clickable summaries in the chat.
 
 | Group | Tools | Approval |
 | --- | --- | --- |
@@ -148,6 +201,8 @@ Maxx exposes 36 tools through one qflow `ToolRegistry`. The same tool contracts 
 | Web | `web_search`, `web_fetch` | Search is keyless; fetch prompts in Ask mode |
 | SQLite | `db_schema`, `db_query`, `db_explain`, `db_execute`, `db_migrate_status` | Reads are automatic; writes prompt and destructive SQL always prompts |
 | Browser/UI | `browser_open`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_assert`, `browser_screenshot`, `browser_console`, `browser_network`, `browser_close` | Local Chrome/Edge automation; screenshots save under the project |
+| Processes | `process_start`, `process_list`, `process_logs`, `process_wait`, `process_stop`, `process_restart` | Start/stop/restart prompt; public binds and dangerous commands always prompt |
+| MCP | `mcp_<server>_<tool>` | Declared scopes enforced; write-like calls follow session approval mode |
 
 `web_search` needs no account or API key. It tries DuckDuckGo HTML first, then DuckDuckGo Lite, Mojeek, and Wikipedia, and reports which source answered. It never invents links. `web_fetch` pulls a public page as readable text and stays behind an approval gate.
 
@@ -156,6 +211,8 @@ Database tools work on SQLite files inside the active project. `db_query`, `db_e
 Browser tools drive an installed Chrome or Edge over the DevTools protocol. Maxx launches a private headless profile, so it does not touch your normal browser session. Set `MAXX_BROWSER` (or `CHROME_PATH`) if your browser is in a nonstandard place, `MAXX_CDP_PORT` to choose a debugging port, or `MAXX_CDP_URL` to attach to an already running browser.
 
 `verify_change` bundles the practical post-edit checks: diff check, git status, project typecheck/lint scripts, and an optional task. `checkpoint` can save, list, load, and restore a named snapshot of a session plus its git state, so risky work has a clean rewind point.
+
+Use `process_start` for dev servers, watchers, and tunnels. It returns immediately with a process id; output and detected `localhost` URLs stream into the **Processes** panel as events. `process_logs`, `process_wait`, `process_stop`, and `process_restart` manage the same process later. Destructive commands and public binds such as `0.0.0.0` always open an approval gate, even in Auto mode or when started from the UI.
 
 Wire names use underscores for OpenAI/DeepSeek-compatible tool validation. The UI renders them with dots and short human summaries; raw tool JSON never appears in the conversation.
 
@@ -174,7 +231,8 @@ Values set in `.env` provide startup defaults; values changed in **Controls** pe
 | `QFLOW_CWD` | active saved project | Starting working directory. |
 | `QFLOW_AUTO_APPROVE` | `0` | Default for new sessions (`1` = Auto). |
 | `QFLOW_MAX_STEPS` | `40` | Maximum agent steps per turn. |
-| `QFLOW_HTTP_IDLE_TIMEOUT_MS` | `1800000` | Socket idle deadline in milliseconds; `0` disables it. |
+| `QFLOW_HTTP_IDLE_TIMEOUT_MS` | `1800000` | Startup default for LLM idle timeout (ms); `0` is treated as disabled in env compatibility. |
+| `QFLOW_TOOL_TIMEOUT_MS` | `120000` | Startup default for one-shot tool timeout (ms). |
 | `QFLOW_LLM_ATTEMPTS` | `3` | Attempts for a stalled or connection-failed LLM call. |
 | `MAXX_BROWSER`, `CHROME_PATH` | auto-detected | Chrome/Edge executable for browser/UI tools. |
 | `MAXX_CDP_PORT` | `9300` + process offset | Debugging port for the private headless browser. |
@@ -216,10 +274,10 @@ The UI and agent are separate processes, so either can be tested independently. 
 
 ## Roadmap
 
-- MCP tool import/export through qflow's tool registry
 - Durable sessions and budgets for long-running work
 - File tree and multi-pane layouts
 - Web target via Rune's WASM build
+- A trust/sandbox model for custom plugins beyond MCP
 
 ## Layout
 

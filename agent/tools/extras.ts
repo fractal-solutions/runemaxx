@@ -4,6 +4,7 @@ import path from 'node:path';
 import { ToolSpec } from '@fractal-solutions/qflow/tool-spec';
 import {
   clip,
+  commandTimeout,
   countDiagnostics,
   isDangerousCommand,
   positiveInt,
@@ -76,7 +77,7 @@ export function extraTools(context: ToolContext): ToolSpec[] {
         const results: any[] = [];
         let ok = true;
         for (const command of commands) {
-          const output = await runCommand(command, workdir, positiveInt(timeoutMs, 120_000, 600_000), ctx?.signal);
+          const output = await runCommand(command, workdir, commandTimeout(context, timeoutMs), ctx?.signal);
           const code = exitCode(output);
           if (code !== 0) ok = false;
           results.push({ command, exitCode: code, ok: code === 0, output: clip(output, 4000) });

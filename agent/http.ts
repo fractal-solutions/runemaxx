@@ -5,17 +5,25 @@
  *
  * `timeout` is Bun-specific (milliseconds) and resets on every byte, so it is
  * the right knob for streaming LLM responses. It is not a whole-request limit.
+ * The active deadline is mutable so Settings → Timeouts can change it without
+ * nesting another fetch wrapper.
  */
+let idleMs = 1_800_000;
+let installed = false;
+
+export function setHttpIdleTimeout(ms: number): void {
+  idleMs = Number.isFinite(ms) && ms > 0 ? Math.floor(ms) : 0;
+  Bun.env.BUN_CONFIG_HTTP_IDLE_TIMEOUT = String(Math.ceil(idleMs / 1000));
+}
+
 export function installHttpIdleTimeout(ms: number): void {
+  setHttpIdleTimeout(ms);
+  if (installed) return;
+  installed = true;
   const original = globalThis.fetch;
-  const timeout = Math.max(0, Math.floor(ms));
-
-  // Also covers any code path that bypasses the wrapper. Bun reads this per request.
-  Bun.env.BUN_CONFIG_HTTP_IDLE_TIMEOUT = String(Math.ceil(timeout / 1000));
-
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
     const options = { ...(init ?? {}) } as RequestInit & { timeout?: number };
-    if (options.timeout === undefined) options.timeout = timeout;
+    if (options.timeout === undefined) options.timeout = idleMs;
     return original(input, options);
   }) as typeof fetch;
 }

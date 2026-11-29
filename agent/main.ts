@@ -12,6 +12,8 @@ import {
   createProject,
   insideDirectory,
   listProjects,
+  normalizeMcpServers,
+  normalizeTimeouts,
   providerById,
   llmOptions,
   publicConfig,
@@ -19,16 +21,22 @@ import {
   setMaxxHome,
   type AgentConfig,
 } from './config';
-import { installHttpIdleTimeout } from './http';
+import { installHttpIdleTimeout, setHttpIdleTimeout } from './http';
+import { McpManager } from './mcp';
+import { ProcessRegistry } from './processes';
 import { deleteProject, exportProjectZip, requireProject } from './projects';
 import { Channel, errorKind, errorMessage } from './protocol';
-import { createToolRegistry, type ApprovalMode, type ApprovalResponse } from './tools';
+import { createToolRegistry, toolContext, type ApprovalMode, type ApprovalResponse, type ToolDeps } from './tools';
+import { setBrowserTimeout } from './tools/browser';
+import { setWebTimeout } from './tools/web';
 import { cleanGeneratedTitle, contextTitle, sessionTitle, titlePrompt, type SessionTitleContext } from './titles';
 import { CodingAgentNode, createLLM } from './agent';
 
 const channel = new Channel(line => process.stdout.write(`${line}\n`));
 let config: AgentConfig = configFromEnv();
-installHttpIdleTimeout(config.httpIdleTimeoutMs);
+installHttpIdleTimeout(config.timeouts.llmIdleMs);
+setWebTimeout(config.timeouts.webMs);
+setBrowserTimeout(config.timeouts.browserMs);
 
 type DisplayMessage = {
   id: string;
@@ -66,9 +74,13 @@ interface TurnSnapshot {
   displayStart: number;
 }
 const lastTurns = new Map<string, TurnSnapshot>();
-const registry = createToolRegistry({
+const notify = (method: string, params: Record<string, unknown>) => channel.event(method, params);
+const processes = new ProcessRegistry(notify);
+
+const toolDeps: ToolDeps = {
   config: () => config,
-  notify: (method, params) => channel.event(method, params),
+  notify,
+  processes,
   policy: sessionId => {
     const session = sessions.get(sessionId);
     return {
@@ -77,8 +89,19 @@ const registry = createToolRegistry({
     };
   },
   requestApproval: async request => {
-    const response = await channel.request<ApprovalResponse>('approval.request', request as any);
-    return response ?? { approved: false, always: false };
+    const approval = { ...request, id: request.id || crypto.randomUUID() };
+    try {
+      return await channel.request<ApprovalResponse>(
+        'approval.request',
+        approval as unknown as Record<string, unknown>,
+        config.timeouts.approvalWaitMs,
+      ) ?? { approved: false, always: false };
+    } catch (error) {
+      // The UI card is dismissed so it cannot approve a stale gate later.
+      channel.event('approval.expired', { id: approval.id, sessionId: approval.sessionId });
+      process.stderr.write(`[runemaxx] approval expired: ${errorMessage(error)}\n`);
+      throw error;
+    }
   },
   snapshotSession: sessionId => {
     const session = sessions.get(sessionId);
@@ -99,7 +122,11 @@ const registry = createToolRegistry({
     channel.event('session.restored', { sessionId: session.id });
     channel.event('session.updated', sessionMeta(session));
   },
-});
+};
+
+const registry = createToolRegistry(toolDeps);
+const toolCtx = toolContext(toolDeps);
+const mcp = new McpManager(registry, toolDeps, notify);
 
 function systemPrompt(): string {
   return [
@@ -110,6 +137,8 @@ function systemPrompt(): string {
     'Web: web_search is keyless and falls back from DuckDuckGo HTML to DDG Lite, Mojeek and Wikipedia. Report which source answered and never invent links. web_fetch retrieves a public page as readable text and asks for approval in Ask mode.',
     'Databases: SQLite only. db_schema lists structure; db_query and db_explain are read-only; db_migrate_status compares migration files; db_execute writes with approval. Always use SQL parameters for values.',
     'Browser/UI testing: browser_open, browser_snapshot, browser_click, browser_type, browser_assert, browser_screenshot, browser_console and browser_network drive a local Chrome/Edge over CDP. Use browser_close when finished.',
+    'Long-running commands: use process_start for servers/watchers/tunnels. It returns immediately; then use process_list, process_logs, process_wait, process_stop or process_restart. Never use task_run for a command that does not exit.',
+    'MCP: tools prefixed mcp_ come from configured MCP servers. Their declared scopes are enforced; mutating calls ask according to the session approval mode. Public binds (0.0.0.0) always ask.',
     'checkpoint saves or restores a named session snapshot; offer it before risky work.',
     'Destructive commands such as rm -rf, git clean -fdx, force push and unscoped SQL deletes always ask, even in Auto mode.',
     'Be concise: report what changed, what you verified, and any remaining risk. When the task is complete, answer with a short summary and no tool call.',
@@ -203,6 +232,10 @@ async function workspacePayload() {
 
 async function commitConfig() {
   saveSettings(config);
+  setHttpIdleTimeout(config.timeouts.llmIdleMs);
+  setWebTimeout(config.timeouts.webMs);
+  setBrowserTimeout(config.timeouts.browserMs);
+  await mcp.refresh(config);
   channel.event('config.changed', publicConfig(config));
   channel.event('workspace.changed', await workspacePayload());
 }
@@ -219,7 +252,7 @@ async function finalizeSessionTitle(session: Session, context: SessionTitleConte
           { role: 'system', content: 'You name coding sessions. Follow the user instructions exactly.' },
           { role: 'user', content: titlePrompt(context) },
         ],
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.timeout(config.timeouts.titleMs),
       });
       const result = await llm.runAsync({}, {});
       proposed = cleanGeneratedTitle(String(result?.text ?? ''));
@@ -356,6 +389,18 @@ channel
     }
     if (typeof params.autoApprove === 'boolean') next.autoApprove = params.autoApprove;
     if (typeof params.maxSteps === 'number') next.maxSteps = Math.min(200, Math.max(1, Math.floor(params.maxSteps)));
+    if (params.timeouts && typeof params.timeouts === 'object') {
+      next.timeouts = normalizeTimeouts(params.timeouts as Record<string, unknown>, config.timeouts);
+    }
+    if (Array.isArray(params.mcpServers)) {
+      // The UI intentionally never receives secret values. Keep the stored env
+      // references for each server id when it sends back the settings list.
+      const existing = new Map(config.mcpServers.map(server => [server.id.toLowerCase(), server]));
+      next.mcpServers = normalizeMcpServers(params.mcpServers).map(server => ({
+        ...server,
+        envRefs: existing.get(server.id.toLowerCase())?.envRefs ?? {},
+      }));
+    }
     if (providerChanged && !(typeof params.model === 'string' && params.model.trim())) {
       next.model = providerById(next.provider).defaultModel;
     }
@@ -413,6 +458,22 @@ channel
     await commitConfig();
     return { ...publicConfig(config), ...(await workspacePayload()) };
   })
+  .on('process.list', async params => ({
+    processes: processes.list(String(params.sessionId ?? '') || undefined),
+  }))
+  .on('process.logs', async params => processes.logs(String(params.processId ?? ''), Number(params.lines ?? 120)))
+  .on('process.start', async params => processes.start({
+    command: String(params.command ?? ''),
+    cwd: String(params.cwd ?? '.'),
+    sessionId: String(params.sessionId ?? ''),
+    name: params.name === undefined ? undefined : String(params.name),
+    env: params.env && typeof params.env === 'object' ? params.env as Record<string, unknown> : {},
+    waitForMs: params.waitForMs === undefined ? undefined : Number(params.waitForMs),
+    skipApproval: true,
+  }, toolCtx))
+  .on('process.stop', async params => processes.stop(String(params.processId ?? '')))
+  .on('process.restart', async params => processes.restart(String(params.processId ?? ''), toolCtx, true))
+  .on('process.remove', async params => processes.remove(String(params.processId ?? '')))
   .on('session.new', () => {
     const session = newSession();
     channel.event('session.added', sessionMeta(session));
@@ -440,6 +501,7 @@ channel
     if (session?.running) session.controller?.abort(new Error('Session deleted'));
     sessions.delete(id);
     lastTurns.delete(id);
+    void Promise.all(processes.list(id).map(process => processes.stop(process.id).catch(() => undefined)));
     return { ok: true };
   })
   .on('cancel', params => {
@@ -455,11 +517,16 @@ channel
     const session = getSession(String(params.sessionId ?? ''));
     return startTurn(session, lastTurns.get(session.id)?.text ?? '', true);
   })
-  .on('shutdown', () => {
+  .on('shutdown', async () => {
     channel.event('agent.stopped', {});
+    mcp.closeAll();
+    await processes.closeAll();
     setTimeout(() => process.exit(0), 20);
     return { ok: true };
   });
+
+// Tools from configured MCP servers must be in the registry before the UI asks for initialize.
+await mcp.refresh(config);
 
 // Keep stderr for diagnostics; stdout is reserved for the protocol.
 process.stderr.write(`[runemaxx] ready (provider=${config.provider}, maxxHome=${config.maxxHome}, cwd=${config.cwd})\n`);

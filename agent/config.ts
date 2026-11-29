@@ -79,6 +79,52 @@ export function providerById(id: string): ProviderPreset {
   return PROVIDERS.find(p => p.id === id) ?? PROVIDERS[0]!;
 }
 
+/** All durations are milliseconds. One-shot tools always have a finite hard limit. */
+export interface TimeoutsConfig {
+  /** Idle time between streamed LLM bytes. */
+  llmIdleMs: number;
+  /** Default hard limit for one-shot qflow tool calls. */
+  toolDefaultMs: number;
+  /** How long a tool may wait for a human approval card. */
+  approvalWaitMs: number;
+  /** Keyless web search/fetch network deadline. */
+  webMs: number;
+  /** Chrome DevTools Protocol connect/command deadline. */
+  browserMs: number;
+  /** MCP initialize/tools-list/tools-call deadline. */
+  mcpMs: number;
+  /** Best-effort context-title generation deadline. */
+  titleMs: number;
+  /** Per-tool overrides. Keys may be exact names or prefixes such as `repo_`. */
+  tools: Record<string, number>;
+}
+
+export const DEFAULT_TIMEOUTS: TimeoutsConfig = {
+  llmIdleMs: 1_800_000,
+  toolDefaultMs: 120_000,
+  approvalWaitMs: 300_000,
+  webMs: 30_000,
+  browserMs: 60_000,
+  mcpMs: 60_000,
+  titleMs: 8_000,
+  tools: {},
+};
+
+/** A settings-managed MCP server. Secret values are env references, never stored in the UI. */
+export interface McpServerConfig {
+  id: string;
+  command: string;
+  args: string[];
+  cwd: string;
+  /** Scope names the server declares. Enforced before every MCP tool call. */
+  permissions: string[];
+  /** Environment variable name → name of another env var holding the secret. */
+  envRefs: Record<string, string>;
+  enabled: boolean;
+}
+
+export const MCP_SCOPES = ['repo:read', 'repo:write', 'network', 'shell', 'browser'] as const;
+
 export interface AgentConfig {
   provider: string;
   model: string;
@@ -92,8 +138,10 @@ export interface AgentConfig {
   maxSteps: number;
   /** Whole-turn retries for stalled/connection-failed LLM calls (our loop, not qflow's). */
   maxLlmAttempts: number;
-  /** Bun socket idle deadline in ms; reset on every streamed byte. 0 disables it. */
-  httpIdleTimeoutMs: number;
+  /** User-editable deadlines, including the streamed LLM idle deadline. */
+  timeouts: TimeoutsConfig;
+  /** External MCP servers whose tools are loaded into the qflow registry. */
+  mcpServers: McpServerConfig[];
   mock: boolean;
 }
 
@@ -121,6 +169,8 @@ interface StoredSettings {
   cwd?: string;
   autoApprove?: boolean;
   maxSteps?: number;
+  timeouts?: Partial<TimeoutsConfig>;
+  mcpServers?: McpServerConfig[];
 }
 
 /** Settings live outside the projects folder, so changing that folder cannot lose them. */
@@ -150,6 +200,8 @@ export function saveSettings(config: AgentConfig): void {
     cwd: config.cwd,
     autoApprove: config.autoApprove,
     maxSteps: config.maxSteps,
+    timeouts: config.timeouts,
+    mcpServers: config.mcpServers,
   };
   writeFileSync(file, `${JSON.stringify(stored, null, 2)}\n`, 'utf8');
 }
@@ -171,6 +223,92 @@ function nonNegativeInt(value: string, fallback: number): number {
   return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : fallback;
 }
 
+/** Millisecond values are clamped so a bad setting can never hang the agent. */
+export function clampMs(value: unknown, fallback: number, min = 1_000, max = 3_600_000): number {
+  const parsed = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(max, Math.max(min, Math.floor(parsed)));
+}
+
+export function normalizeTimeouts(value: unknown, base: TimeoutsConfig = DEFAULT_TIMEOUTS): TimeoutsConfig {
+  const input = value && typeof value === 'object' ? value as Record<string, unknown> : {};
+  const tools: Record<string, number> = { ...(base.tools ?? {}) };
+  const rawTools = input.tools && typeof input.tools === 'object' ? input.tools as Record<string, unknown> : {};
+  for (const [name, duration] of Object.entries(rawTools)) {
+    const key = name.trim();
+    if (!key) continue;
+    if (duration === 0 || duration === null) delete tools[key];
+    else tools[key] = clampMs(duration, tools[key] ?? base.toolDefaultMs);
+  }
+  return {
+    llmIdleMs: clampMs(input.llmIdleMs ?? base.llmIdleMs, DEFAULT_TIMEOUTS.llmIdleMs, 10_000),
+    toolDefaultMs: clampMs(input.toolDefaultMs ?? base.toolDefaultMs, DEFAULT_TIMEOUTS.toolDefaultMs),
+    approvalWaitMs: clampMs(input.approvalWaitMs ?? base.approvalWaitMs, DEFAULT_TIMEOUTS.approvalWaitMs, 5_000),
+    webMs: clampMs(input.webMs ?? base.webMs, DEFAULT_TIMEOUTS.webMs),
+    browserMs: clampMs(input.browserMs ?? base.browserMs, DEFAULT_TIMEOUTS.browserMs),
+    mcpMs: clampMs(input.mcpMs ?? base.mcpMs, DEFAULT_TIMEOUTS.mcpMs),
+    titleMs: clampMs(input.titleMs ?? base.titleMs, DEFAULT_TIMEOUTS.titleMs, 1_000, 60_000),
+    tools,
+  };
+}
+
+export function normalizeMcpServers(value: unknown): McpServerConfig[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const servers: McpServerConfig[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object') continue;
+    const raw = item as Record<string, unknown>;
+    const id = String(raw.id ?? '').trim().replace(/[^a-zA-Z0-9_-]/g, '-');
+    const command = String(raw.command ?? '').trim();
+    if (!id || !command || seen.has(id.toLowerCase())) continue;
+    seen.add(id.toLowerCase());
+    const args = Array.isArray(raw.args) ? raw.args.map(arg => String(arg)) : [];
+    const permissions = (Array.isArray(raw.permissions) ? raw.permissions.map(permission => String(permission)) : [])
+      .filter(permission => (MCP_SCOPES as readonly string[]).includes(permission));
+    const envRefs: Record<string, string> = {};
+    if (raw.envRefs && typeof raw.envRefs === 'object') {
+      for (const [key, secret] of Object.entries(raw.envRefs as Record<string, unknown>)) {
+        const cleanKey = key.trim();
+        if (cleanKey) envRefs[cleanKey] = String(secret ?? '').trim();
+      }
+    }
+    servers.push({
+      id,
+      command,
+      args,
+      cwd: String(raw.cwd ?? '').trim(),
+      permissions: [...new Set(permissions)],
+      envRefs,
+      enabled: raw.enabled !== false,
+    });
+  }
+  return servers;
+}
+
+/** Sanitized for the UI: names only, never secret values or resolved env contents. */
+export function publicMcpServers(config: AgentConfig) {
+  return config.mcpServers.map(server => ({
+    id: server.id,
+    command: server.command,
+    args: server.args,
+    cwd: server.cwd,
+    permissions: server.permissions,
+    envRefKeys: Object.keys(server.envRefs),
+    enabled: server.enabled,
+  }));
+}
+
+/** Longest matching override wins; an explicit model argument wins over both. */
+export function resolveToolTimeout(config: AgentConfig, tool: string, args: Record<string, unknown> = {}): number {
+  if (args.timeoutMs !== undefined) return clampMs(args.timeoutMs, config.timeouts.toolDefaultMs);
+  let match = '';
+  for (const key of Object.keys(config.timeouts.tools)) {
+    if ((tool === key || tool.startsWith(`${key}_`)) && key.length > match.length) match = key;
+  }
+  return match ? config.timeouts.tools[match]! : config.timeouts.toolDefaultMs;
+}
+
 export function configFromEnv(): AgentConfig {
   const stored = readSettings();
   const providerId = env('QFLOW_PROVIDER') || stored.provider || (env('DEEPSEEK_API_KEY') ? 'deepseek' : 'openai-compatible');
@@ -188,7 +326,12 @@ export function configFromEnv(): AgentConfig {
     autoApprove: env('QFLOW_AUTO_APPROVE') === '1' || stored.autoApprove === true,
     maxSteps: Number(env('QFLOW_MAX_STEPS') || stored.maxSteps || 40),
     maxLlmAttempts: positiveInt(env('QFLOW_LLM_ATTEMPTS'), 3),
-    httpIdleTimeoutMs: nonNegativeInt(env('QFLOW_HTTP_IDLE_TIMEOUT_MS'), 1_800_000),
+    timeouts: normalizeTimeouts({
+      ...stored.timeouts,
+      ...(env('QFLOW_HTTP_IDLE_TIMEOUT_MS') ? { llmIdleMs: nonNegativeInt(env('QFLOW_HTTP_IDLE_TIMEOUT_MS'), DEFAULT_TIMEOUTS.llmIdleMs) } : {}),
+      ...(env('QFLOW_TOOL_TIMEOUT_MS') ? { toolDefaultMs: nonNegativeInt(env('QFLOW_TOOL_TIMEOUT_MS'), DEFAULT_TIMEOUTS.toolDefaultMs) } : {}),
+    }),
+    mcpServers: normalizeMcpServers(stored.mcpServers),
     mock: env('QFLOW_MOCK') === '1',
   };
 }
@@ -217,7 +360,9 @@ export function publicConfig(config: AgentConfig) {
     autoApprove: config.autoApprove,
     maxSteps: config.maxSteps,
     maxLlmAttempts: config.maxLlmAttempts,
-    httpIdleTimeoutMs: config.httpIdleTimeoutMs,
+    timeouts: config.timeouts,
+    httpIdleTimeoutMs: config.timeouts.llmIdleMs,
+    mcpServers: publicMcpServers(config),
     mock: config.mock,
   };
 }

@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Database } from 'bun:sqlite';
 import { contextTitle, sessionTitle } from './titles';
+import { DEFAULT_TIMEOUTS } from './config';
+import { ProcessRegistry } from './processes';
 import { createToolRegistry } from './tools';
 
 const root = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
@@ -144,19 +146,30 @@ try {
     'web_search', 'web_fetch', 'db_schema', 'db_query', 'db_explain', 'db_execute', 'db_migrate_status',
     'browser_open', 'browser_snapshot', 'browser_click', 'browser_type', 'browser_screenshot',
     'browser_console', 'browser_network', 'browser_assert', 'browser_close', 'verify_change', 'checkpoint',
+    'process_start', 'process_list', 'process_logs', 'process_wait', 'process_stop', 'process_restart',
   ];
   const offered = new Set(init.tools.map((tool: any) => tool.name));
   for (const name of expectedTools) {
     if (!offered.has(name)) throw new Error(`qflow tool missing from initialize: ${name}`);
   }
   if (init.config.maxxHome !== maxxHome) throw new Error('RUNEMAX_HOME was not applied');
+  if (!init.config.timeouts || init.config.timeouts.toolDefaultMs !== DEFAULT_TIMEOUTS.toolDefaultMs) {
+    throw new Error('default timeout settings were not published');
+  }
+  const timed = await request('config.set', {
+    timeouts: { toolDefaultMs: 240_000, tools: { repo_shell: 300_000 } },
+  });
+  if (timed.timeouts?.toolDefaultMs !== 240_000 || timed.timeouts?.tools?.repo_shell !== 300_000) {
+    throw new Error('timeout settings were not persisted and published');
+  }
   const firstWorkspace = await request('workspace.list');
   if (!Array.isArray(firstWorkspace.projects)) throw new Error('workspace.list has no projects');
 
   // Offline checks for the expanded qflow tool families (no provider, no network).
   const directConfig: any = {
     provider: 'mock', model: 'mock', apiKey: '', baseUrl: '', cwd: root, maxxHome: tempHome,
-    autoApprove: true, maxSteps: 40, maxLlmAttempts: 1, httpIdleTimeoutMs: 1000, mock: true,
+    autoApprove: true, maxSteps: 40, maxLlmAttempts: 1, mock: true,
+    timeouts: { ...DEFAULT_TIMEOUTS, llmIdleMs: 10_000, tools: {} }, mcpServers: [],
   };
   const directApprovals: any[] = [];
   let directApprove = false;
@@ -169,6 +182,7 @@ try {
       return { approved: directApprove, always: false };
     },
     notify: () => {},
+    processes: new ProcessRegistry(() => {}),
     snapshotSession: () => ({ llmMessages: [], display: [] }),
     restoreSession: () => {},
   });
@@ -307,10 +321,40 @@ try {
   const emptyList = await request('workspace.list');
   if (emptyList.projects.length !== 0) throw new Error('new MAXX home was not empty');
 
+  resetLog();
+  const started = await request('process.start', {
+    command: 'echo runemaxx-process-ok',
+    cwd: '.',
+    sessionId: session.id,
+    name: 'selftest',
+    waitForMs: 1000,
+  });
+  if (!started.id || !started.pid) throw new Error('process.start did not return a process id');
+  const processList = await request('process.list', { sessionId: session.id });
+  if (!processList.processes?.some((process: any) => process.id === started.id)) {
+    throw new Error('process.list did not include the started process');
+  }
+  const logs = await request('process.logs', { processId: started.id, lines: 20 });
+  if (!logs.tail.includes('runemaxx-process-ok')) throw new Error('process.logs did not capture output');
+  const stopped = await request('process.stop', { processId: started.id });
+  if (stopped.id !== started.id) throw new Error('process.stop returned the wrong process');
+  await expectReject(
+    request('process.start', {
+      command: 'echo listening on http://0.0.0.0:5199',
+      cwd: '.',
+      sessionId: session.id,
+    }),
+    /denied process_start|denied/,
+  );
+  if (!approvals.some(a => a.params?.tool === 'process_start' && a.params.dangerous)) {
+    throw new Error('public 0.0.0.0 bind did not open a mandatory approval gate');
+  }
+
   console.log(
     `PASS: ${expectedTools.length} qflow tools, mock turn (${deltas.length} deltas), retry=ok, ` +
     `approval gate=${approval.params.tool}, dangerous gate=${dangerousApproval.params.tool}, mode=locked, ` +
-    `SQLite tools, ZIP export + typed delete, project + MAXX home settable`,
+    `SQLite tools, ZIP export + typed delete, project + MAXX home settable, ` +
+    `process lifecycle + public-bind gate`,
   );
 } catch (error) {
   failed = true;

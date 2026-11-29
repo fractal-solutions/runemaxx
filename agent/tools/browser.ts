@@ -7,6 +7,11 @@ import { ToolSpec } from '@fractal-solutions/qflow/tool-spec';
 import { clip, positiveInt, relativePath, resolvePath, type ToolContext } from '../tool_support';
 
 const sleep = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
+let browserTimeoutMs = 60_000;
+
+export function setBrowserTimeout(ms: number): void {
+  browserTimeoutMs = Number.isFinite(ms) && ms > 0 ? Math.floor(ms) : 60_000;
+}
 
 interface CdpEvent {
   method: string;
@@ -30,7 +35,7 @@ class CdpClient {
     };
   }
 
-  static connect(url: string, timeoutMs = 10000): Promise<CdpClient> {
+  static connect(url: string, timeoutMs = browserTimeoutMs): Promise<CdpClient> {
     return new Promise((resolve, reject) => {
       const ws = new WebSocket(url);
       const client = new CdpClient(ws);
@@ -70,7 +75,7 @@ class CdpClient {
     }
   }
 
-  send<T = any>(method: string, params: Record<string, unknown> = {}, sessionId?: string, timeoutMs = 15000): Promise<T> {
+  send<T = any>(method: string, params: Record<string, unknown> = {}, sessionId?: string, timeoutMs = browserTimeoutMs): Promise<T> {
     if (this.closed) return Promise.reject(new Error('Browser debugger is closed.'));
     return new Promise<T>((resolve, reject) => {
       const id = this.nextId++;
@@ -130,7 +135,7 @@ function executables(): string[] {
 }
 
 async function version(port: number): Promise<any> {
-  const response = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(1500) });
+  const response = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(Math.min(browserTimeoutMs, 5_000)) });
   if (!response.ok) throw new Error(`debugger returned ${response.status}`);
   return await response.json();
 }
@@ -183,7 +188,7 @@ async function ensureBrowser(): Promise<BrowserState> {
     let targets: any[] = [];
     if (port) {
       try {
-        const response = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(2000) });
+        const response = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(Math.min(browserTimeoutMs, 5_000)) });
         targets = await response.json() as any[];
       } catch { /* fall through to create a target */ }
     }

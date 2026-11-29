@@ -10,8 +10,8 @@ use bridge::Bridge;
 use rune::{AppSpec, ImageCache, Waker};
 use serde_json::json;
 use state::{
-    push_diagnostic, seed_approval, seed_chat, seed_controls, seed_delete, seed_diff, ChatMessage,
-    Role, State, TurnPhase,
+    push_diagnostic, seed_approval, seed_chat, seed_controls, seed_delete, seed_diff,
+    seed_processes, ChatMessage, Role, State, TurnPhase,
 };
 
 /// One asset for the in-app mark and the window/taskbar icon.
@@ -70,6 +70,7 @@ fn spec() -> AppSpec<State> {
             ("failure", seed_failure as fn(&mut State)),
             ("failure-light", seed_failure_light as fn(&mut State)),
             ("controls", seed_controls as fn(&mut State)),
+            ("processes", seed_processes as fn(&mut State)),
             ("delete", seed_delete as fn(&mut State)),
             ("diff", seed_diff as fn(&mut State)),
         ],
@@ -104,6 +105,18 @@ fn main() {
                 bridge.request("initialize", json!({}));
                 bridge.request("session.list", json!({}));
                 bridge.request("workspace.list", json!({}));
+                bridge.request("process.list", json!({}));
+                let tick = handle.clone();
+                std::thread::spawn(move || loop {
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    tick.update(|state, _tx| {
+                        if state.show_processes && state.processes.iter().any(|p| p.status == "running") {
+                            if let Some(bridge) = &state.bridge {
+                                bridge.request("process.list", json!({}));
+                            }
+                        }
+                    });
+                });
             }
             Err(error) => {
                 handle.update(move |state, _tx| {

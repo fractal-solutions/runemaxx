@@ -21,7 +21,11 @@ export type Response = {
 export type Event = { t: 'evt'; method: string; params: Record<string, unknown> };
 export type Wire = Request | Response | Event;
 
-type Waiter = { resolve: (value: any) => void; reject: (error: Error) => void };
+type Waiter = {
+  resolve: (value: any) => void;
+  reject: (error: Error) => void;
+  timer?: ReturnType<typeof setTimeout>;
+};
 
 /** Small NDJSON client/server helper used by both processes. */
 export class Channel {
@@ -44,11 +48,25 @@ export class Channel {
     this.send({ t: 'evt', method, params });
   }
 
-  /** Fire a request. The returned promise settles when the peer sends its response. */
-  request<T = any>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+  /**
+   * Fire a request. The returned promise settles when the peer responds or,
+   * if `timeoutMs` is supplied, rejects when the deadline passes.
+   */
+  request<T = any>(method: string, params: Record<string, unknown> = {}, timeoutMs?: number): Promise<T> {
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
-      this.waiters.set(id, { resolve, reject });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const clear = () => { if (timer) clearTimeout(timer); };
+      this.waiters.set(id, {
+        resolve: value => { clear(); resolve(value); },
+        reject: error => { clear(); reject(error); },
+      });
+      if (timeoutMs && timeoutMs > 0) {
+        timer = setTimeout(() => {
+          this.waiters.delete(id);
+          reject(new Error(`${method} timed out after ${timeoutMs}ms.`));
+        }, timeoutMs);
+      }
       this.send({ t: 'req', id, method, params });
     });
   }

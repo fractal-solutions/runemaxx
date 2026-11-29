@@ -4,6 +4,7 @@ import path from 'node:path';
 import { ToolSpec } from '@fractal-solutions/qflow/tool-spec';
 import {
   clip,
+  commandTimeout,
   countDiagnostics,
   isDangerousCommand,
   matchesGlob,
@@ -460,7 +461,7 @@ export function repoTools(context: ToolContext): ToolSpec[] {
         await context.approve('repo_shell', { command: value }, dangerous ? 'Dangerous shell command' : 'Run shell command', value, {
           dangerous,
         });
-        return { command: value, output: await runCommand(value, config().cwd, 20_000, ctx?.signal) };
+        return { command: value, output: await runCommand(value, config().cwd, commandTimeout(context, undefined), ctx?.signal) };
       },
     }),
 
@@ -494,7 +495,7 @@ export function repoTools(context: ToolContext): ToolSpec[] {
           dangerous,
           key: `${relativePath(root, workdir)}:${command.toLowerCase()}`,
         });
-        const output = await runCommand(command, workdir, positiveInt(timeoutMs, 120_000, 600_000), ctx?.signal);
+        const output = await runCommand(command, workdir, commandTimeout(context, timeoutMs), ctx?.signal);
         return { task: name, command, cwd: relativePath(root, workdir), output, exitCode: exitCode(output), ok: exitCode(output) === 0 };
       },
     }),
@@ -533,7 +534,7 @@ export function repoTools(context: ToolContext): ToolSpec[] {
         const outputs: string[] = [];
         let ok = true;
         for (const value of commands) {
-          const output = await runCommand(value, workdir, positiveInt(timeoutMs, 120_000, 600_000), ctx?.signal);
+          const output = await runCommand(value, workdir, commandTimeout(context, timeoutMs), ctx?.signal);
           outputs.push(`$ ${value}\n${output}`);
           if (exitCode(output) !== 0) ok = false;
         }
@@ -548,7 +549,7 @@ export function repoTools(context: ToolContext): ToolSpec[] {
       parameters: { type: 'object', properties: {}, required: [] },
       capabilities: ['read'],
       sideEffect: 'read',
-      execute: async () => ({ output: await runCommand('git status --short', config().cwd) }),
+      execute: async () => ({ output: await runCommand('git status --short', config().cwd, commandTimeout(context, undefined)) }),
     }),
 
     new ToolSpec({
@@ -557,7 +558,7 @@ export function repoTools(context: ToolContext): ToolSpec[] {
       parameters: { type: 'object', properties: {}, required: [] },
       capabilities: ['read'],
       sideEffect: 'read',
-      execute: async () => ({ output: await runCommand('git diff --stat && git diff', config().cwd) }),
+      execute: async () => ({ output: await runCommand('git diff --stat && git diff', config().cwd, commandTimeout(context, undefined)) }),
     }),
 
     new ToolSpec({
@@ -584,7 +585,7 @@ export function repoTools(context: ToolContext): ToolSpec[] {
           parts.push('--', shellQuote(relativePath(cwd, resolvePath(cwd, String(input)))));
         }
         const command = parts.join(' ');
-        return { command, output: await runCommand(command, cwd) };
+        return { command, output: await runCommand(command, cwd, commandTimeout(context, undefined)) };
       },
     }),
 

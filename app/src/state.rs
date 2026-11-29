@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use rune::{FileDialogOptions, Image, ImageCache, TextEdit, Tx};
@@ -176,6 +177,98 @@ pub struct ProjectInfo {
     pub path: String,
 }
 
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimeoutSettings {
+    #[serde(default = "default_llm_idle")]
+    pub llm_idle_ms: u64,
+    #[serde(default = "default_tool_timeout")]
+    pub tool_default_ms: u64,
+    #[serde(default = "default_approval_timeout")]
+    pub approval_wait_ms: u64,
+    #[serde(default = "default_web_timeout")]
+    pub web_ms: u64,
+    #[serde(default = "default_browser_timeout")]
+    pub browser_ms: u64,
+    #[serde(default = "default_mcp_timeout")]
+    pub mcp_ms: u64,
+    #[serde(default = "default_title_timeout")]
+    pub title_ms: u64,
+    #[serde(default)]
+    pub tools: Value,
+}
+
+fn default_llm_idle() -> u64 { 1_800_000 }
+fn default_tool_timeout() -> u64 { 120_000 }
+fn default_approval_timeout() -> u64 { 300_000 }
+fn default_web_timeout() -> u64 { 30_000 }
+fn default_browser_timeout() -> u64 { 60_000 }
+fn default_mcp_timeout() -> u64 { 60_000 }
+fn default_title_timeout() -> u64 { 8_000 }
+
+impl Default for TimeoutSettings {
+    fn default() -> Self {
+        TimeoutSettings {
+            llm_idle_ms: default_llm_idle(),
+            tool_default_ms: default_tool_timeout(),
+            approval_wait_ms: default_approval_timeout(),
+            web_ms: default_web_timeout(),
+            browser_ms: default_browser_timeout(),
+            mcp_ms: default_mcp_timeout(),
+            title_ms: default_title_timeout(),
+            tools: json!({}),
+        }
+    }
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpServerInfo {
+    pub id: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub cwd: String,
+    #[serde(default)]
+    pub permissions: Vec<String>,
+    #[serde(default)]
+    pub env_ref_keys: Vec<String>,
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+}
+
+fn default_enabled() -> bool { true }
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessInfo {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    pub command: String,
+    #[serde(default)]
+    pub cwd: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub session_id: String,
+    #[serde(default)]
+    pub pid: u64,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub started_at: u64,
+    #[serde(default)]
+    pub elapsed_ms: u64,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub exit_code: Option<i64>,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub tail: String,
+}
+
 #[derive(Clone)]
 pub struct Approval {
     pub wire_id: u64,
@@ -214,12 +307,31 @@ pub struct State {
     pub pending_delete: Option<ProjectInfo>,
     pub delete_confirm_edit: TextEdit,
     pub maxx_home_edit: TextEdit,
+    pub process_command_edit: TextEdit,
+    pub llm_idle_edit: TextEdit,
+    pub tool_timeout_edit: TextEdit,
+    pub approval_timeout_edit: TextEdit,
+    pub web_timeout_edit: TextEdit,
+    pub browser_timeout_edit: TextEdit,
+    pub mcp_timeout_edit: TextEdit,
+    pub title_timeout_edit: TextEdit,
+    pub timeout_overrides_edit: TextEdit,
+    pub mcp_name_edit: TextEdit,
+    pub mcp_command_edit: TextEdit,
+    pub mcp_args_edit: TextEdit,
+    pub mcp_permissions_edit: TextEdit,
     pub diff: Option<AppDiff>,
     pub show_settings: bool,
+    pub show_processes: bool,
+    pub timeouts: TimeoutSettings,
+    pub mcp_servers: Vec<McpServerInfo>,
+    pub processes: Vec<ProcessInfo>,
+    pub expanded_processes: BTreeSet<String>,
     pub sidebar: PaneState,
     pub inspector: PaneState,
     pub bridge: Option<Bridge>,
     pub dark: bool,
+    pub ui_scale: f32,
     /** The Maxx brand mark, decoded once at startup from the same icon as the taskbar. */
     pub logo: Option<Image>,
     pub logo_cache: Option<ImageCache>,
@@ -272,12 +384,31 @@ impl Default for State {
             pending_delete: None,
             delete_confirm_edit: TextEdit::new(""),
             maxx_home_edit: TextEdit::new(""),
+            process_command_edit: TextEdit::new(""),
+            llm_idle_edit: TextEdit::new("1800000"),
+            tool_timeout_edit: TextEdit::new("120000"),
+            approval_timeout_edit: TextEdit::new("300000"),
+            web_timeout_edit: TextEdit::new("30000"),
+            browser_timeout_edit: TextEdit::new("60000"),
+            mcp_timeout_edit: TextEdit::new("60000"),
+            title_timeout_edit: TextEdit::new("8000"),
+            timeout_overrides_edit: TextEdit::new("{}"),
+            mcp_name_edit: TextEdit::new(""),
+            mcp_command_edit: TextEdit::new(""),
+            mcp_args_edit: TextEdit::new(""),
+            mcp_permissions_edit: TextEdit::new("network"),
             diff: None,
             show_settings: false,
+            show_processes: false,
+            timeouts: TimeoutSettings::default(),
+            mcp_servers: Vec::new(),
+            processes: Vec::new(),
+            expanded_processes: BTreeSet::new(),
             sidebar: PaneState::new(248.0).range(180.0, 420.0),
             inspector: PaneState::new(380.0).range(260.0, 640.0),
             bridge: None,
             dark: theme::load_dark(),
+            ui_scale: theme::load_ui_scale(),
             logo: None,
             logo_cache: None,
         }
@@ -326,6 +457,23 @@ fn upsert_session(sessions: &mut Vec<SessionMeta>, value: &Value) {
     }
 }
 
+fn upsert_process(processes: &mut Vec<ProcessInfo>, value: &Value) {
+    let Ok(info) = serde_json::from_value::<ProcessInfo>(value.clone()) else { return };
+    if let Some(existing) = processes.iter_mut().find(|process| process.id == info.id) {
+        *existing = info;
+    } else {
+        processes.push(info);
+    }
+}
+
+fn process_relevant(state: &State, params: &Value) -> bool {
+    let session = params.get("process")
+        .and_then(|process| process.get("sessionId"))
+        .and_then(Value::as_str)
+        .or_else(|| params.get("sessionId").and_then(Value::as_str));
+    session.map_or(true, |id| id.is_empty() || id == state.selected)
+}
+
 fn patch_session(state: &mut State, id: &str, running: Option<bool>, preview: Option<&str>) {
     if id.is_empty() {
         return;
@@ -362,6 +510,25 @@ fn sync_busy(state: &mut State) {
         .map_or(state.busy, |session| session.running);
 }
 
+fn fill_if_empty(edit: &mut TextEdit, value: String) {
+    if edit.text.trim().is_empty() {
+        *edit = TextEdit::new(&value);
+    }
+}
+
+fn apply_timeout_edits(state: &mut State, timeouts: &TimeoutSettings) {
+    fill_if_empty(&mut state.llm_idle_edit, timeouts.llm_idle_ms.to_string());
+    fill_if_empty(&mut state.tool_timeout_edit, timeouts.tool_default_ms.to_string());
+    fill_if_empty(&mut state.approval_timeout_edit, timeouts.approval_wait_ms.to_string());
+    fill_if_empty(&mut state.web_timeout_edit, timeouts.web_ms.to_string());
+    fill_if_empty(&mut state.browser_timeout_edit, timeouts.browser_ms.to_string());
+    fill_if_empty(&mut state.mcp_timeout_edit, timeouts.mcp_ms.to_string());
+    fill_if_empty(&mut state.title_timeout_edit, timeouts.title_ms.to_string());
+    if state.timeout_overrides_edit.text.trim().is_empty() {
+        state.timeout_overrides_edit = TextEdit::new(&timeouts.tools.to_string());
+    }
+}
+
 fn apply_config(state: &mut State, value: &Value) {
     if let Some(provider) = value.get("provider").and_then(Value::as_str) {
         state.provider = provider.to_owned();
@@ -380,6 +547,18 @@ fn apply_config(state: &mut State, value: &Value) {
     }
     if let Some(auto) = value.get("autoApprove").and_then(Value::as_bool) {
         state.auto_approve = auto;
+    }
+    if let Some(timeouts) = value.get("timeouts").and_then(Value::as_object) {
+        if let Ok(parsed) = serde_json::from_value::<TimeoutSettings>(Value::Object(timeouts.clone())) {
+            state.timeouts = parsed;
+            let snapshot = state.timeouts.clone();
+            apply_timeout_edits(state, &snapshot);
+        }
+    }
+    if let Some(servers) = value.get("mcpServers").and_then(Value::as_array) {
+        state.mcp_servers = servers.iter()
+            .filter_map(|server| serde_json::from_value::<McpServerInfo>(server.clone()).ok())
+            .collect();
     }
 }
 
@@ -534,6 +713,57 @@ pub fn apply_event(state: &mut State, method: &str, params: &Value) {
             };
             patch_session(state, &session_id, Some(false), Some(if ok { "Done" } else { "Stopped" }));
         }
+        "approval.expired" => {
+            let id = text(params, "id");
+            let before = state.approvals.len();
+            state.approvals.retain(|approval| approval.id != id);
+            if state.approvals.len() != before {
+                push_diagnostic(state, format!("Approval timed out for {id}; the action was not taken."));
+                state.busy = true;
+                state.phase = TurnPhase::Running;
+                state.status = "Approval timed out — the turn stopped that action.".into();
+            }
+        }
+        "process.started" | "process.output" | "process.port_opened" | "process.exited" | "process.removed" if process_relevant(state, params) => {
+            if method == "process.removed" {
+                let id = params.get("process").and_then(|p| p.get("id")).and_then(Value::as_str).unwrap_or("");
+                if !id.is_empty() {
+                    state.processes.retain(|p| p.id != id);
+                }
+                state.status = "Process removed from list.".into();
+            } else {
+                if let Some(process) = params.get("process") {
+                    upsert_process(&mut state.processes, process);
+                }
+                match method {
+                    "process.started" => {
+                        state.show_processes = true;
+                        state.status = "Background process started — open Processes to tail or stop it.".into();
+                    }
+                    "process.port_opened" => {
+                        let url = params.get("process").and_then(|p| p.get("url")).and_then(Value::as_str).unwrap_or("");
+                        state.status = format!("Server may be listening at {url} — open Processes to stop it.");
+                    }
+                    "process.exited" => {
+                        let code = params.get("exitCode").and_then(Value::as_i64).unwrap_or(0);
+                        state.status = format!("Background process exited with code {code}. Logs remain in Processes.");
+                    }
+                    _ => {}
+                }
+            }
+        }
+        "mcp.status" => {
+            let server = text(params, "serverId");
+            let ok = bool_value(params, "ok");
+            let count = params.get("toolCount").and_then(Value::as_u64).unwrap_or(0);
+            if ok {
+                state.status = format!("MCP {server} connected · {count} tools loaded");
+            } else {
+                let error = text(params, "error");
+                push_diagnostic(state, format!("MCP {server} failed: {error}"));
+                state.status = format!("MCP {server} failed — see diagnostics");
+            }
+        }
         _ => {}
     }
 }
@@ -679,6 +909,30 @@ pub fn apply_response(
         "cancel" => {
             // The agent confirms with turn.end; until then the turn is still active.
             state.status = "Stop request sent — waiting for the agent to confirm it stopped.".into();
+        }
+        "process.list" => {
+            if let Some(list) = result.get("processes").and_then(Value::as_array) {
+                state.processes = list.iter()
+                    .filter_map(|process| serde_json::from_value::<ProcessInfo>(process.clone()).ok())
+                    .collect();
+            }
+            state.status = format!("Processes synced · {} tracked", state.processes.len());
+        }
+        "process.start" | "process.stop" | "process.restart" => {
+            upsert_process(&mut state.processes, result);
+            state.show_processes = true;
+            state.status = match method {
+                "process.start" => format!("Background process started · PID {}", text(result, "pid")),
+                "process.stop" => "Background process stopped. Logs remain available.".into(),
+                _ => "Background process restarted.".into(),
+            };
+        }
+        "process.logs" => {
+            let tail = text(result, "tail");
+            if let Some(process) = state.processes.iter_mut().find(|process| process.id == text(result, "id")) {
+                process.tail = tail;
+            }
+            state.status = "Process logs refreshed".into();
         }
         _ => {}
     }
@@ -850,6 +1104,16 @@ pub fn toggle_theme(state: &mut State) {
     state.status = format!("Theme · {}", if state.dark { "Dark" } else { "Light" });
 }
 
+pub fn set_ui_scale(state: &mut State, scale: f32) {
+    let scale = (scale.clamp(0.85, 1.35) * 100.0).round() / 100.0;
+    if (state.ui_scale - scale).abs() < f32::EPSILON {
+        return;
+    }
+    state.ui_scale = scale;
+    theme::save_ui_scale(scale);
+    state.status = format!("UI scale · {}%", (scale * 100.0).round() as i32);
+}
+
 pub fn create_project(state: &mut State) {
     let name = state.new_project_edit.text.trim().to_owned();
     if name.is_empty() {
@@ -955,6 +1219,211 @@ pub fn save_maxx_home(state: &mut State) {
     }
 }
 
+fn parse_ms(state: &mut State, value: &str, label: &str) -> Option<u64> {
+    let (min, max) = match label {
+        "LLM idle" => (10_000, 3_600_000),
+        "Title" => (1_000, 60_000),
+        _ => (1_000, 3_600_000),
+    };
+    match value.trim().parse::<u64>() {
+        Ok(ms) if ms >= min && ms <= max => Some(ms),
+        _ => {
+            let message = format!(
+                "{label} must be between {min} and {max} ms. Values are clamped by the agent too."
+            );
+            push_diagnostic(state, &message);
+            state.status = message;
+            None
+        }
+    }
+}
+
+pub fn save_timeouts(state: &mut State) {
+    let fields = [
+        ("LLM idle", state.llm_idle_edit.text.clone()),
+        ("Tool default", state.tool_timeout_edit.text.clone()),
+        ("Approval wait", state.approval_timeout_edit.text.clone()),
+        ("Web", state.web_timeout_edit.text.clone()),
+        ("Browser", state.browser_timeout_edit.text.clone()),
+        ("MCP", state.mcp_timeout_edit.text.clone()),
+        ("Title", state.title_timeout_edit.text.clone()),
+    ];
+    let mut values = Vec::with_capacity(fields.len());
+    for (label, value) in &fields {
+        let Some(ms) = parse_ms(state, value, label) else { return };
+        values.push(ms);
+    }
+    let [llm_idle, tool_default, approval_wait, web, browser, mcp, title] = [values[0], values[1], values[2], values[3], values[4], values[5], values[6]];
+    let overrides = state.timeout_overrides_edit.text.clone();
+    let tools: Value = match serde_json::from_str::<Value>(&overrides) {
+        Ok(value) if value.is_object() => value,
+        _ => {
+            push_diagnostic(state, "Per-tool overrides must be a JSON object such as {\"repo_shell\":300000}.");
+            state.status = "Per-tool overrides must be a JSON object.".into();
+            return;
+        }
+    };
+    state.status = "Saving timeout settings…".into();
+    if let Some(bridge) = bridge(state) {
+        bridge.request("config.set", json!({
+            "timeouts": {
+                "llmIdleMs": llm_idle,
+                "toolDefaultMs": tool_default,
+                "approvalWaitMs": approval_wait,
+                "webMs": web,
+                "browserMs": browser,
+                "mcpMs": mcp,
+                "titleMs": title,
+                "tools": tools,
+            }
+        }));
+    }
+}
+
+pub fn save_mcp_server(state: &mut State) {
+    let id = state.mcp_name_edit.text.trim().to_owned();
+    let command = state.mcp_command_edit.text.trim().to_owned();
+    if id.is_empty() || command.is_empty() {
+        state.status = "MCP server needs a name and command.".into();
+        return;
+    }
+    if state.mcp_servers.iter().any(|server| server.id.eq_ignore_ascii_case(&id)) {
+        state.status = format!("MCP server '{id}' already exists.").into();
+        return;
+    }
+    let args: Vec<String> = state.mcp_args_edit.text.split_whitespace().map(str::to_owned).collect();
+    let permissions: Vec<String> = state.mcp_permissions_edit.text.split(',')
+        .map(|scope| scope.trim().to_owned())
+        .filter(|scope| !scope.is_empty())
+        .collect();
+    let mut servers: Vec<Value> = state.mcp_servers.iter().map(|server| json!({
+        "id": server.id,
+        "command": server.command,
+        "args": server.args,
+        "cwd": server.cwd,
+        "permissions": server.permissions,
+        "enabled": server.enabled,
+    })).collect();
+    servers.push(json!({
+        "id": id,
+        "command": command,
+        "args": args,
+        "cwd": "",
+        "permissions": permissions,
+        "enabled": true,
+    }));
+    state.mcp_name_edit = TextEdit::new("");
+    state.mcp_command_edit = TextEdit::new("");
+    state.mcp_args_edit = TextEdit::new("");
+    state.status = format!("Adding MCP server {id}…");
+    if let Some(bridge) = bridge(state) {
+        bridge.request("config.set", json!({ "mcpServers": servers }));
+    }
+}
+
+fn send_mcp_servers(state: &mut State, servers: Vec<Value>) {
+    state.status = "Updating MCP servers…".into();
+    if let Some(bridge) = bridge(state) {
+        bridge.request("config.set", json!({ "mcpServers": servers }));
+    }
+}
+
+pub fn remove_mcp_server(state: &mut State, id: String) {
+    let servers = state.mcp_servers.iter()
+        .filter(|server| server.id != id)
+        .map(|server| json!({
+            "id": server.id,
+            "command": server.command,
+            "args": server.args,
+            "cwd": server.cwd,
+            "permissions": server.permissions,
+            "enabled": server.enabled,
+        }))
+        .collect();
+    send_mcp_servers(state, servers);
+}
+
+pub fn toggle_mcp_server(state: &mut State, id: String) {
+    let servers = state.mcp_servers.iter()
+        .map(|server| json!({
+            "id": server.id,
+            "command": server.command,
+            "args": server.args,
+            "cwd": server.cwd,
+            "permissions": server.permissions,
+            "enabled": server.enabled != (server.id == id),
+        }))
+        .collect();
+    send_mcp_servers(state, servers);
+}
+
+pub fn refresh_processes(state: &mut State) {
+    let session_id = state.selected.clone();
+    if let Some(bridge) = bridge(state) {
+        bridge.request("process.list", json!({ "sessionId": session_id }));
+    }
+}
+
+pub fn refresh_process_logs(state: &mut State, id: String) {
+    state.status = "Refreshing process logs…".into();
+    if let Some(bridge) = bridge(state) {
+        bridge.request("process.logs", json!({ "processId": id, "lines": 200 }));
+    }
+}
+
+pub fn start_process(state: &mut State) {
+    let command = state.process_command_edit.text.trim().to_owned();
+    if command.is_empty() {
+        return;
+    }
+    state.process_command_edit = TextEdit::new("");
+    state.show_processes = true;
+    state.status = "Starting background process…".into();
+    let session_id = state.selected.clone();
+    if let Some(bridge) = bridge(state) {
+        bridge.request("process.start", json!({
+            "command": command,
+            "cwd": ".",
+            "sessionId": session_id,
+        }));
+    }
+}
+
+pub fn stop_process(state: &mut State, id: String) {
+    state.status = "Stopping background process…".into();
+    if let Some(bridge) = bridge(state) {
+        bridge.request("process.stop", json!({ "processId": id }));
+    }
+}
+
+pub fn restart_process(state: &mut State, id: String) {
+    state.status = "Restarting background process…".into();
+    if let Some(bridge) = bridge(state) {
+        bridge.request("process.restart", json!({ "processId": id }));
+    }
+}
+
+pub fn remove_process(state: &mut State, id: String) {
+    state.status = "Removing process…".into();
+    if let Some(bridge) = bridge(state) {
+        bridge.request("process.remove", json!({ "processId": id }));
+    }
+}
+
+pub fn toggle_process_expanded(state: &mut State, id: String) {
+    if !state.expanded_processes.insert(id.clone()) {
+        state.expanded_processes.remove(&id);
+    }
+}
+
+pub fn copy_process_logs(state: &mut State, tx: &mut Tx, id: String) {
+    let tail = state.processes.iter().find(|process| process.id == id)
+        .map(|process| process.tail.clone())
+        .unwrap_or_default();
+    tx.copy(tail);
+    state.status = "Process logs copied".into();
+}
+
 pub fn open_diff(state: &mut State, payload: &DiffPayload) {
     state.diff = Some(AppDiff::new(payload));
 }
@@ -1031,7 +1500,57 @@ pub fn seed_controls(state: &mut State) {
         ProviderInfo { id: "openai".into(), label: "OpenAI".into(), default_model: "gpt-4o-mini".into(), models: vec!["gpt-4o-mini".into(), "gpt-4o".into()], needs_key: true },
         ProviderInfo { id: "ollama".into(), label: "Ollama".into(), default_model: "qwen2.5-coder".into(), models: vec!["qwen2.5-coder".into()], needs_key: false },
     ];
-    state.status = "Controls · model, key, folder, approval".into();
+    state.timeouts.tools = json!({ "repo_shell": 300000 });
+    state.timeout_overrides_edit = TextEdit::new("{\"repo_shell\":300000}");
+    state.mcp_servers = vec![
+        McpServerInfo {
+            id: "odoo".into(),
+            command: "bun".into(),
+            args: vec!["mcp/odoo.ts".into()],
+            cwd: String::new(),
+            permissions: vec!["repo:read".into(), "network".into()],
+            env_ref_keys: vec!["ODOO_TOKEN".into()],
+            enabled: true,
+        },
+    ];
+    state.status = "Controls · model, key, folder, approval, timeouts, MCP".into();
+}
+
+/// Headless scene for the long-running process dock.
+pub fn seed_processes(state: &mut State) {
+    seed_chat(state);
+    state.show_processes = true;
+    state.processes = vec![
+        ProcessInfo {
+            id: "process-demo".into(),
+            name: "dev server".into(),
+            command: "bun run dev -- --port 5173".into(),
+            cwd: "~/runemaxx/demo".into(),
+            session_id: "demo-1".into(),
+            pid: 4821,
+            started_at: 0,
+            elapsed_ms: 42_000,
+            status: "running".into(),
+            exit_code: None,
+            url: "http://localhost:5173".into(),
+            tail: "VITE v6.0.0 ready in 412 ms\n  ➜  Local: http://localhost:5173/\n".into(),
+        },
+        ProcessInfo {
+            id: "process-done".into(),
+            name: "watcher".into(),
+            command: "bun run watch".into(),
+            cwd: "~/runemaxx/demo".into(),
+            session_id: "demo-1".into(),
+            pid: 4810,
+            started_at: 0,
+            elapsed_ms: 180_000,
+            status: "exited".into(),
+            exit_code: Some(0),
+            url: String::new(),
+            tail: "[exit 0]\n".into(),
+        },
+    ];
+    state.status = "Processes · 2 tracked · one URL detected".into();
 }
 
 pub fn seed_diff(state: &mut State) {

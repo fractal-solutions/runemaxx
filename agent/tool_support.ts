@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { AgentConfig } from './config';
 import { errorMessage } from './protocol';
+import type { ProcessRegistry } from './processes';
 
 /** Ask every time, auto-approve routine actions, or lock every action behind a prompt. */
 export type ApprovalMode = 'ask' | 'auto' | 'locked';
@@ -40,6 +41,8 @@ export interface ToolDeps {
   /** Optional hooks used by the checkpoint tool to capture and rewind a session transcript. */
   snapshotSession?: (sessionId: string) => SessionSnapshot;
   restoreSession?: (sessionId: string, payload: SessionSnapshot) => void;
+  /** Owns dev servers/watchers across turns. Required by the process tools. */
+  processes: ProcessRegistry;
 }
 
 export interface ApprovalOptions {
@@ -142,6 +145,11 @@ export function toolContext(deps: ToolDeps): ToolContext {
     if (response.always && !dangerous && policy.mode !== 'locked') policy.allowed.add(key);
   };
   return { ...deps, approve };
+}
+
+/** One-shot commands use the user's default unless the model asks for less. */
+export function commandTimeout(context: ToolContext, requested: unknown, cap = 600_000): number {
+  return positiveInt(requested ?? context.config().timeouts.toolDefaultMs, context.config().timeouts.toolDefaultMs, cap);
 }
 
 export async function readMaybe(file: string): Promise<string> {

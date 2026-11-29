@@ -11,7 +11,7 @@ import { LLMNode, registerLLMAdapter } from '@fractal-solutions/qflow/llm';
 import type { ToolRegistry } from '@fractal-solutions/qflow/tool-spec';
 import type { Channel } from './protocol';
 import type { AgentConfig } from './config';
-import { llmOptions } from './config';
+import { llmOptions, resolveToolTimeout } from './config';
 import { errorKind, errorMessage, isRetryableTurnError } from './protocol';
 
 export interface SessionLike {
@@ -205,9 +205,16 @@ export class CodingAgentNode extends AsyncNode {
         emit('tool.start', { sessionId: session.id, id, name, args });
 
         try {
+          const background = name === 'process_start' || name === 'process_restart';
+          const timeoutMs = background
+            ? 0
+            : name.startsWith('mcp_')
+              ? config().timeouts.mcpMs
+              : resolveToolTimeout(config(), name, args);
           const outcome = await registry.execute(name, { ...args, sessionId: session.id }, {
             signal,
             shared: { sessionId: session.id },
+            timeoutMs,
           });
           const resultValue = outcome.result ?? null;
           emit('tool.end', {
