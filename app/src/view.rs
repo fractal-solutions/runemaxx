@@ -122,7 +122,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(diagnostics(s, &k))
         .child(turn_banner(s, &k))
         .child(composer(s, &k))
-        .child(project_picker(s, &k));
+        .child(project_picker(s, &k))
+        .child(splash(s, &k));
 
     let running = s.processes.iter().filter(|p| p.status == "running").count();
     let failed = s.processes.iter().filter(|p| p.status != "running" && p.exit_code.unwrap_or(0) != 0).count();
@@ -645,6 +646,34 @@ fn project_panel(s: &State, k: &Kit) -> El {
         .child(body)
 }
 
+fn splash(s: &State, k: &Kit) -> El {
+    if !s.show_splash {
+        return el_none();
+    }
+    let mark = if let Some(logo) = &s.logo {
+        el().size(88.0, 88.0).radius(18.0).pixels_fit(logo.pixels(), SurfaceFit::Fit)
+    } else {
+        el().size(88.0, 88.0).radius(18.0).fill(k.c.bg_contrast).center()
+            .child(text("M").font(title(k)).color(k.c.text_contrast))
+    };
+    col()
+        .key("splash-overlay")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .fill(k.c.page)
+        .center()
+        .raise()
+        .child(
+            col()
+                .key("splash-card")
+                .gap(14.0)
+                .items_center()
+                .child(mark)
+                .child(text("Maxx").font(title(k)).color(ink(k)))
+                .child(text("Starting agent…").font(k.ty.body).color(soft(k)))
+                .child(text(&s.status).font(k.ty.small).color(dim(k)).max_w(420.0).wrap()),
+        )
+}
+
 fn project_picker(s: &State, k: &Kit) -> El {
     if !s.show_project_picker {
         return el_none();
@@ -767,7 +796,9 @@ fn settings(s: &State, k: &Kit) -> El {
         .children(s.providers.iter().map(|p| {
             let provider = p.id.clone();
             let selected = s.provider == p.id;
-            Button::new(p.label.clone())
+            let has_key = s.provider_has_key.get(&p.id).copied().unwrap_or(!p.needs_key || (s.provider == p.id && s.has_key));
+            let label = if has_key { format!("{} ✓", p.label) } else { p.label.clone() };
+            Button::new(label)
                 .control_size(ControlSize::Small)
                 .variant(if selected { ButtonVariant::Contrast } else { ButtonVariant::Outline })
                 .on_press(move |s: &mut State| set_provider(s, provider.clone()))
@@ -820,6 +851,7 @@ fn settings(s: &State, k: &Kit) -> El {
                     row().w_full().min_w(0.0).gap(8.0).items_center()
                         .child(text("MODEL SETTINGS").font(label(k)).color(dim(k)))
                         .child(row().grow(1.0))
+                        .child(text("✓ = key stored").font(k.ty.small).color(dim(k)))
                         .child(
                             row().padding(3.0).px(7.0).radius(6.0)
                                 .fill(if key_ready { k.c.success.bg } else { k.c.danger.bg })
@@ -837,20 +869,36 @@ fn settings(s: &State, k: &Kit) -> El {
                         .child(text("Model").font(k.ty.small_medium).color(soft(k)).w(64.0))
                         .child(model_buttons.grow(1.0).min_w(0.0).shrink()),
                 )
-                .child(
-                    row().w_full().min_w(0.0).gap(6.0).items_center()
+                .child({
+                    let provider_label = current_provider.map(|p| p.label.as_str()).unwrap_or(&s.provider);
+                    let key_status = if !needs_key {
+                        format!("{provider_label} does not require an API key")
+                    } else if s.key_saving {
+                        format!("Saving key for {provider_label}…")
+                    } else if s.has_key {
+                        format!("Key stored for {provider_label} · paste a new key to replace")
+                    } else {
+                        format!("No key stored for {provider_label}")
+                    };
+                    let key_color = if !needs_key || s.has_key { success(k) } else { danger(k) };
+                    let save_label = if s.key_saving { "Saving…" } else { "Save key" };
+                    col().w_full().min_w(0.0).gap(4.0)
                         .child(
-                            TextArea::new(&s.api_key_edit)
-                                .label("API key")
-                                .placeholder(if !needs_key { "No API key required for this provider" } else if s.has_key { "Stored · paste to replace" } else { "Paste API key" })
-                                .secure().plain().width(None).rows(1)
-                                .on_edit(|s: &mut State| &mut s.api_key_edit)
-                                .build(k)
-                                .key("api-key")
-                                .grow(1.0).min_w(0.0).shrink(),
+                            row().w_full().min_w(0.0).gap(6.0).items_center()
+                                .child(
+                                    TextArea::new(&s.api_key_edit)
+                                        .label("API key")
+                                        .placeholder(if !needs_key { "No API key required for this provider" } else if s.has_key { "Stored · paste to replace" } else { "Paste API key" })
+                                        .secure().plain().width(None).rows(1)
+                                        .on_edit(|s: &mut State| &mut s.api_key_edit)
+                                        .build(k)
+                                        .key("api-key")
+                                        .grow(1.0).min_w(0.0).shrink(),
+                                )
+                                .child(Button::new(save_label).control_size(ControlSize::Small).on_press(save_api_key).build(k).key("save-key").w(72.0)),
                         )
-                        .child(Button::new("Save key").control_size(ControlSize::Small).on_press(save_api_key).build(k).key("save-key").w(72.0)),
-                ),
+                        .child(text(key_status).font(k.ty.small).color(if s.key_saving { soft(k) } else { key_color }).w_full().wrap())
+                }),
         )
         .child(
             row().w_full().min_w(0.0).gap(6.0).items_center()

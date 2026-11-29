@@ -315,6 +315,7 @@ pub struct State {
     pub provider: String,
     pub model: String,
     pub has_key: bool,
+    pub provider_has_key: std::collections::HashMap<String, bool>,
     pub auto_approve: bool,
     pub prefer_mcp_tools: bool,
     pub providers: Vec<ProviderInfo>,
@@ -329,9 +330,11 @@ pub struct State {
     pub diagnostics: Vec<DiagnosticEntry>,
     pub show_diagnostics: bool,
     pub show_project_picker: bool,
+    pub show_splash: bool,
     pub pending_session_get: Option<String>,
     pub draft: TextEdit,
     pub api_key_edit: TextEdit,
+    pub key_saving: bool,
     pub new_project_edit: TextEdit,
     pub pending_delete: Option<ProjectInfo>,
     pub delete_confirm_edit: TextEdit,
@@ -401,6 +404,7 @@ impl Default for State {
             provider: String::new(),
             model: String::new(),
             has_key: false,
+            provider_has_key: std::collections::HashMap::new(),
             auto_approve: false,
             prefer_mcp_tools: false,
             providers: Vec::new(),
@@ -415,9 +419,11 @@ impl Default for State {
             diagnostics: Vec::new(),
             show_diagnostics: false,
             show_project_picker: true,
+            show_splash: true,
             pending_session_get: None,
             draft: TextEdit::new(""),
             api_key_edit: TextEdit::new(""),
+            key_saving: false,
             new_project_edit: TextEdit::new(""),
             pending_delete: None,
             delete_confirm_edit: TextEdit::new(""),
@@ -614,6 +620,14 @@ fn apply_config(state: &mut State, value: &Value) {
     }
     if let Some(has_key) = value.get("hasKey").and_then(Value::as_bool) {
         state.has_key = has_key;
+    }
+    if let Some(map) = value.get("providerHasKey").and_then(Value::as_object) {
+        state.provider_has_key.clear();
+        for (k, v) in map {
+            if let Some(b) = v.as_bool() {
+                state.provider_has_key.insert(k.clone(), b);
+            }
+        }
     }
     if let Some(auto) = value.get("autoApprove").and_then(Value::as_bool) {
         state.auto_approve = auto;
@@ -937,12 +951,29 @@ pub fn apply_response(
                 state.providers = providers.iter().filter_map(|p| serde_json::from_value(p.clone()).ok()).collect();
             }
             apply_workspace(state, result);
-            state.status = "Ready · runemaxx agent connected".into();
+            state.show_splash = false;
+            let mock = result.get("config").and_then(|c| c.get("mock")).and_then(Value::as_bool)
+                .or_else(|| result.get("mock").and_then(Value::as_bool))
+                .unwrap_or(false);
+            state.status = if mock {
+                "Mock mode · set a provider API key in Controls for real responses".into()
+            } else {
+                "Ready · runemaxx agent connected".into()
+            };
         }
         "config.set" => {
             let config = result.get("config").unwrap_or(result);
+            let mock = config.get("mock").and_then(Value::as_bool).unwrap_or(false);
+            let was_key_save = state.key_saving;
+            state.key_saving = false;
             apply_workspace(state, config);
-            state.status = "Configuration updated".into();
+            state.status = if was_key_save {
+                if state.has_key { "API key saved".into() } else { "API key cleared".into() }
+            } else if mock {
+                "Configuration updated · mock mode active".into()
+            } else {
+                "Configuration updated".into()
+            };
         }
         "workspace.list" | "workspace.create" | "workspace.select" | "workspace.delete" => {
             apply_workspace(state, result);
@@ -1209,10 +1240,11 @@ pub fn set_model(state: &mut State, model: String) {
 pub fn save_api_key(state: &mut State) {
     let key = state.api_key_edit.text.to_string();
     state.api_key_edit = TextEdit::new("");
+    state.key_saving = true;
     if let Some(bridge) = bridge(state) {
         bridge.request("config.set", json!({ "apiKey": key }));
     }
-    state.status = if key.is_empty() { "API key cleared".into() } else { "API key stored locally".into() };
+    state.status = if key.is_empty() { "Clearing API key…".into() } else { "Saving API key…".into() };
 }
 
 pub fn toggle_auto_approve(state: &mut State) {

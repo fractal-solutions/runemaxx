@@ -217,6 +217,8 @@ export interface AgentConfig {
   /** Nexus mode: prefer active MCP tools when they provide equivalent capability. */
   preferMcpTools: boolean;
   mock: boolean;
+  /** Per-provider API keys. Active provider key is mirrored in apiKey. */
+  providerApiKeys: Record<string, string>;
 }
 
 export interface ProjectInfo {
@@ -247,6 +249,8 @@ interface StoredSettings {
   web?: Partial<WebSearchConfig>;
   mcpServers?: McpServerConfig[];
   preferMcpTools?: boolean;
+  mock?: boolean;
+  providerApiKeys?: Record<string, string>;
 }
 
 /** Settings live outside the projects folder, so changing that folder cannot lose them. */
@@ -280,6 +284,8 @@ export function saveSettings(config: AgentConfig): void {
     web: config.web,
     mcpServers: config.mcpServers,
     preferMcpTools: config.preferMcpTools,
+    mock: config.mock,
+    providerApiKeys: config.providerApiKeys,
   };
   writeFileSync(file, `${JSON.stringify(stored, null, 2)}\n`, 'utf8');
 }
@@ -440,10 +446,21 @@ export function configFromEnv(): AgentConfig {
   const maxxHome = path.resolve(env('RUNEMAX_HOME').trim() || stored.maxxHome || defaultMaxxHome());
   mkdirSync(maxxHome, { recursive: true });
   const storedCwd = stored.cwd && insideDirectory(maxxHome, stored.cwd) ? path.resolve(stored.cwd) : maxxHome;
+  const providerApiKeys: Record<string, string> = { ...(stored.providerApiKeys ?? {}) };
+  if (stored.apiKey && stored.provider && !providerApiKeys[stored.provider]) {
+    providerApiKeys[stored.provider] = stored.apiKey;
+  }
+  for (const p of PROVIDERS) {
+    const fromEnv = p.apiKeyEnv ? env(p.apiKeyEnv) : '';
+    if (fromEnv) providerApiKeys[p.id] = providerApiKeys[p.id] || fromEnv;
+  }
+  const activeProvider = preset.id;
+  const apiKey = env(preset.apiKeyEnv) || providerApiKeys[activeProvider] || stored.apiKey || env('OPENAI_API_KEY') || env('DEEPSEEK_API_KEY') || '';
+  if (apiKey) providerApiKeys[activeProvider] = apiKey;
   return {
-    provider: preset.id,
+    provider: activeProvider,
     model: env('QFLOW_MODEL') || stored.model || preset.defaultModel,
-    apiKey: env(preset.apiKeyEnv) || stored.apiKey || env('OPENAI_API_KEY') || env('DEEPSEEK_API_KEY') || '',
+    apiKey,
     baseUrl: env(preset.baseUrlEnv) || stored.baseUrl || preset.baseUrl || '',
     cwd: env('QFLOW_CWD') ? path.resolve(env('QFLOW_CWD')) : storedCwd,
     maxxHome,
@@ -462,7 +479,8 @@ export function configFromEnv(): AgentConfig {
     }),
     mcpServers: mergeBuiltinMcpServers(normalizeMcpServers(stored.mcpServers)),
     preferMcpTools: stored.preferMcpTools === true,
-    mock: env('QFLOW_MOCK') === '1',
+    mock: typeof stored.mock === 'boolean' ? stored.mock : env('QFLOW_MOCK') === '1',
+    providerApiKeys,
   };
 }
 
@@ -481,12 +499,17 @@ export function llmOptions(config: AgentConfig): Record<string, unknown> {
 }
 
 export function publicConfig(config: AgentConfig) {
+  const providerHasKey: Record<string, boolean> = {};
+  for (const p of PROVIDERS) {
+    providerHasKey[p.id] = Boolean(config.providerApiKeys[p.id]) || !p.needsKey;
+  }
   return {
     provider: config.provider,
     model: config.model,
     cwd: config.cwd,
     maxxHome: config.maxxHome,
     hasKey: Boolean(config.apiKey) || config.provider === 'ollama',
+    providerHasKey,
     autoApprove: config.autoApprove,
     maxSteps: config.maxSteps,
     maxLlmAttempts: config.maxLlmAttempts,

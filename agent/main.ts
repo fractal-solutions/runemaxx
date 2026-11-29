@@ -473,8 +473,20 @@ channel
       next.provider = params.provider;
     }
     if (typeof params.model === 'string' && params.model.trim()) next.model = params.model.trim();
-    if (typeof params.apiKey === 'string') next.apiKey = params.apiKey;
+    if (typeof params.apiKey === 'string') {
+      next.apiKey = params.apiKey;
+      next.providerApiKeys = { ...next.providerApiKeys, [next.provider]: params.apiKey };
+    }
     if (typeof params.baseUrl === 'string') next.baseUrl = params.baseUrl;
+    if (typeof params.mock === 'boolean') next.mock = params.mock;
+    // Configuring a real provider/key/model from the UI means the user wants live responses.
+    if (params.mock !== true && (typeof params.apiKey === 'string' || typeof params.provider === 'string' || typeof params.model === 'string')) {
+      next.mock = false;
+    }
+    // When switching provider, load that provider's stored key if no explicit key was provided.
+    if (providerChanged && typeof params.apiKey !== 'string') {
+      next.apiKey = next.providerApiKeys[next.provider] ?? '';
+    }
     if (typeof params.cwd === 'string') {
       const target = path.resolve(params.cwd);
       if (!insideDirectory(next.maxxHome, target)) throw new Error('Project must live inside the MAXX folder.');
