@@ -8,8 +8,12 @@ import { ToolRegistry } from '@fractal-solutions/qflow/tool-spec';
 import { browserTools } from './tools/browser';
 import { databaseTools } from './tools/database';
 import { extraTools } from './tools/extras';
+import { extractTools } from './tools/extract';
+import { httpTools } from './tools/http';
+import { pdfTools } from './tools/pdf';
 import { processTools } from './tools/processes';
 import { repoTools } from './tools/repo';
+import { spreadsheetTools } from './tools/spreadsheet';
 import { webTools } from './tools/web';
 import { toolContext, type ToolDeps } from './tool_support';
 
@@ -20,6 +24,10 @@ export function createToolRegistry(deps: ToolDeps): ToolRegistry {
   const tools = [
     ...repoTools(context),
     ...webTools(context),
+    ...httpTools(context),
+    ...extractTools(),
+    ...spreadsheetTools(context),
+    ...pdfTools(context),
     ...databaseTools(context),
     ...browserTools(context),
     ...extraTools(context),

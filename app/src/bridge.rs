@@ -10,6 +10,9 @@ use std::{
     },
 };
 
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
 use rune::AppHandle;
 use serde_json::{json, Value};
 
@@ -145,6 +148,8 @@ impl Bridge {
                 command
             }
         };
+        #[cfg(windows)]
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW: prevent a stray console window
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

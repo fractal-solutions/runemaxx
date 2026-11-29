@@ -4,9 +4,18 @@ import { clip, decodeEntities, stripTags, type ToolContext } from '../tool_suppo
 
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 MaxxAgent/1.0';
 let webTimeoutMs = 30_000;
+let webSearchConfig = { provider: 'auto' as string, searxngUrl: '', braveApiKey: '' };
 
 export function setWebTimeout(ms: number): void {
   webTimeoutMs = Number.isFinite(ms) && ms > 0 ? Math.floor(ms) : 30_000;
+}
+
+export function setWebSearchConfig(config: { provider?: string; searxngUrl?: string; braveApiKey?: string }): void {
+  webSearchConfig = {
+    provider: String(config.provider ?? webSearchConfig.provider ?? 'auto'),
+    searxngUrl: String(config.searxngUrl ?? webSearchConfig.searxngUrl ?? '').trim(),
+    braveApiKey: String(config.braveApiKey ?? webSearchConfig.braveApiKey ?? '').trim(),
+  };
 }
 
 interface SearchHit {
@@ -141,6 +150,76 @@ function parseWikipedia(body: string): PageOutcome {
   }
 }
 
+function parseDdgoInstant(raw: string): PageOutcome {
+  try {
+    const data = JSON.parse(raw) as {
+      AbstractText?: string; AbstractURL?: string; Heading?: string;
+      RelatedTopics?: Array<{ Text?: string; FirstURL?: string; Topics?: Array<{ Text?: string; FirstURL?: string }> }>;
+      Results?: Array<{ Text?: string; FirstURL?: string }>;
+    };
+    const hits: SearchHit[] = [];
+    const push = (title: string, url: string, snippet: string) => {
+      if (!url || hits.some((h) => h.url === url)) return;
+      hits.push({ title: clip(title || url, 180), url, snippet: clip(snippet, 280), source: 'duckduckgo-instant' });
+    };
+    if (data.AbstractURL) push(data.Heading || 'DuckDuckGo Instant Answer', data.AbstractURL, data.AbstractText || '');
+    for (const item of data.Results ?? []) push(item.Text || item.FirstURL || '', item.FirstURL || '', item.Text || '');
+    for (const topic of data.RelatedTopics ?? []) {
+      if (topic.FirstURL) push(topic.Text || topic.FirstURL, topic.FirstURL, topic.Text || '');
+      for (const sub of topic.Topics ?? []) push(sub.Text || sub.FirstURL || '', sub.FirstURL || '', sub.Text || '');
+    }
+    return hits.length ? { hits } : { noResults: true, hits: [] };
+  } catch {
+    return { blocked: 'DuckDuckGo Instant Answer returned invalid JSON', hits: [] };
+  }
+}
+
+function parseSearxng(raw: string): PageOutcome {
+  try {
+    const data = JSON.parse(raw) as { results?: Array<{ title?: string; url?: string; content?: string; snippet?: string }> };
+    const hits = (data.results ?? [])
+      .filter((r) => r?.url)
+      .map((r) => ({
+        title: clip(String(r.title ?? r.url ?? ''), 180),
+        url: String(r.url),
+        snippet: clip(stripTags(String(r.content ?? r.snippet ?? '')), 280),
+        source: 'searxng',
+      }));
+    return hits.length ? { hits } : { noResults: true, hits: [] };
+  } catch {
+    return { blocked: 'SearXNG returned invalid JSON', hits: [] };
+  }
+}
+
+function configuredSearxngUrl(): string | null {
+  const value = String(webSearchConfig.searxngUrl || process.env.RUNEMAX_SEARXNG_URL || process.env.SEARXNG_URL || '').trim();
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    if (!['http:', 'https:'].includes(url.protocol)) return null;
+    return url.toString().replace(/\/$/, '');
+  } catch {
+    return null;
+  }
+}
+
+function parseBrave(raw: string): PageOutcome {
+  try {
+    const data = JSON.parse(raw) as { web?: { results?: Array<{ title?: string; url?: string; description?: string }> } };
+    const hits = (data.web?.results ?? [])
+      .filter((r) => r?.url)
+      .map((r) => ({
+        title: clip(String(r.title ?? r.url ?? ''), 180),
+        url: String(r.url),
+        snippet: clip(stripTags(String(r.description ?? '')), 280),
+        source: 'brave',
+      }));
+    return hits.length ? { hits } : { noResults: true, hits: [] };
+  } catch {
+    return { blocked: 'Brave Search returned invalid JSON', hits: [] };
+  }
+}
+
 async function searchSource(
   engine: string,
   query: string,
@@ -163,8 +242,25 @@ async function searchSource(
     }
     return parseDuckLite(await requestText(`https://lite.duckduckgo.com/lite/?q=${encoded}`));
   }
+  if (engine === 'duckduckgo-instant') {
+    return parseDdgoInstant(await requestText(
+      `https://api.duckduckgo.com/?q=${encoded}&format=json&no_redirect=1&no_html=1&skip_disambig=1`,
+    ));
+  }
   if (engine === 'mojeek') {
     return parseMojeek(await requestText(`https://www.mojeek.com/search?q=${encoded}`));
+  }
+  if (engine === 'searxng') {
+    const base = configuredSearxngUrl();
+    if (!base) return { blocked: 'SearXNG not configured (set searxngUrl in settings or RUNEMAX_SEARXNG_URL/SEARXNG_URL)', hits: [] };
+    return parseSearxng(await requestText(`${base}/search?q=${encoded}&format=json&language=${encodeURIComponent(region || 'en-US')}`));
+  }
+  if (engine === 'brave') {
+    const key = String(webSearchConfig.braveApiKey || process.env.BRAVE_SEARCH_API_KEY || '').trim();
+    if (!key) return { blocked: 'Brave Search not configured (set Brave API key in settings or BRAVE_SEARCH_API_KEY)', hits: [] };
+    return parseBrave(await requestText(`https://api.search.brave.com/res/v1/web/search?q=${encoded}&count=${Math.min(limit, 20)}`, {
+      headers: { 'Accept': 'application/json', 'X-Subscription-Token': key },
+    }));
   }
   return parseWikipedia(await requestText(
     `https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&utf8=1&srlimit=${Math.min(limit, 10)}&srsearch=${encoded}`,
@@ -175,7 +271,7 @@ export function webTools(context: ToolContext): ToolSpec[] {
   return [
     new ToolSpec({
       name: 'web_search',
-      description: 'Search the web with no API key. Tries DuckDuckGo HTML, DDG Lite, Mojeek and Wikipedia in order.',
+      description: 'Search the web. Auto prioritizes keyless providers (DuckDuckGo HTML/Lite, DDG Instant Answer, Mojeek, Wikipedia), then user-configured SearXNG, then keyed Brave Search if configured. Brave Search API requires an API key (not keyless).',
       parameters: {
         type: 'object',
         properties: {
@@ -183,10 +279,10 @@ export function webTools(context: ToolContext): ToolSpec[] {
           limit: { type: 'number', description: 'Maximum results (default 8, max 20).' },
           engine: {
             type: 'string',
-            enum: ['auto', 'duckduckgo', 'duckduckgo-lite', 'mojeek', 'wikipedia'],
-            description: 'Search engine; auto falls back when a source is blocked.',
+            enum: ['auto', 'duckduckgo', 'duckduckgo-lite', 'duckduckgo-instant', 'mojeek', 'wikipedia', 'searxng', 'brave'],
+            description: 'Search provider. auto prioritizes keyless built-ins, then configured SearXNG, then keyed Brave.',
           },
-          region: { type: 'string', description: 'DuckDuckGo region code such as us-en (default us-en).' },
+          region: { type: 'string', description: 'Region/language hint (e.g. us-en). Used by providers that support it.' },
         },
         required: ['query'],
       },
@@ -199,8 +295,11 @@ export function webTools(context: ToolContext): ToolSpec[] {
         if (!text) throw new Error('Search query cannot be empty.');
         const cap = Math.min(20, Math.max(1, Number(limit) || 8));
         const chosen = String(engine ?? 'auto');
+        const searxng = configuredSearxngUrl() ? ['searxng'] : [];
+        const braveKey = String(webSearchConfig.braveApiKey || process.env.BRAVE_SEARCH_API_KEY || '').trim();
+        const brave = braveKey ? ['brave'] : [];
         const chain = chosen === 'auto'
-          ? ['duckduckgo', 'duckduckgo-lite', 'mojeek', 'wikipedia']
+          ? ['duckduckgo', 'duckduckgo-lite', 'duckduckgo-instant', 'mojeek', 'wikipedia', ...searxng, ...brave]
           : [chosen];
         const attempted: string[] = [];
         const failures: string[] = [];

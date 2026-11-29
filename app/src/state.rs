@@ -221,6 +221,18 @@ impl Default for TimeoutSettings {
     }
 }
 
+#[derive(Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct WebSearchSettings {
+    #[serde(default = "default_web_provider")]
+    pub provider: String,
+    #[serde(default)]
+    pub searxng_url: String,
+    #[serde(default)]
+    pub has_brave_api_key: bool,
+}
+fn default_web_provider() -> String { "auto".into() }
+
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpServerInfo {
@@ -316,10 +328,15 @@ pub struct State {
     pub mcp_timeout_edit: TextEdit,
     pub title_timeout_edit: TextEdit,
     pub timeout_overrides_edit: TextEdit,
+    pub web_search_provider: String,
+    pub web_searxng_edit: TextEdit,
+    pub web_brave_key_edit: TextEdit,
+    pub web_has_brave_key: bool,
     pub mcp_name_edit: TextEdit,
     pub mcp_command_edit: TextEdit,
     pub mcp_args_edit: TextEdit,
     pub mcp_permissions_edit: TextEdit,
+    pub mcp_env_refs_edit: TextEdit,
     pub diff: Option<AppDiff>,
     pub show_settings: bool,
     pub show_processes: bool,
@@ -393,10 +410,15 @@ impl Default for State {
             mcp_timeout_edit: TextEdit::new("60000"),
             title_timeout_edit: TextEdit::new("8000"),
             timeout_overrides_edit: TextEdit::new("{}"),
+            web_search_provider: "auto".into(),
+            web_searxng_edit: TextEdit::new(""),
+            web_brave_key_edit: TextEdit::new(""),
+            web_has_brave_key: false,
             mcp_name_edit: TextEdit::new(""),
             mcp_command_edit: TextEdit::new(""),
             mcp_args_edit: TextEdit::new(""),
             mcp_permissions_edit: TextEdit::new("network"),
+            mcp_env_refs_edit: TextEdit::new(""),
             diff: None,
             show_settings: false,
             show_processes: false,
@@ -405,7 +427,7 @@ impl Default for State {
             processes: Vec::new(),
             expanded_processes: BTreeSet::new(),
             sidebar: PaneState::new(248.0).range(180.0, 420.0),
-            inspector: PaneState::new(380.0).range(260.0, 640.0),
+            inspector: PaneState::new(420.0).range(260.0, 1100.0),
             bridge: None,
             dark: theme::load_dark(),
             ui_scale: theme::load_ui_scale(),
@@ -559,6 +581,17 @@ fn apply_config(state: &mut State, value: &Value) {
         state.mcp_servers = servers.iter()
             .filter_map(|server| serde_json::from_value::<McpServerInfo>(server.clone()).ok())
             .collect();
+    }
+    if let Some(web) = value.get("web").and_then(Value::as_object) {
+        if let Some(provider) = web.get("provider").and_then(Value::as_str) {
+            state.web_search_provider = provider.to_owned();
+        }
+        if let Some(url) = web.get("searxngUrl").and_then(Value::as_str) {
+            fill_if_empty(&mut state.web_searxng_edit, url.to_owned());
+        }
+        if let Some(has) = web.get("hasBraveApiKey").and_then(Value::as_bool) {
+            state.web_has_brave_key = has;
+        }
     }
 }
 
@@ -1280,6 +1313,30 @@ pub fn save_timeouts(state: &mut State) {
     }
 }
 
+pub fn save_web_search(state: &mut State) {
+    let searxng_url = state.web_searxng_edit.text.trim().to_owned();
+    let brave_key = state.web_brave_key_edit.text.trim().to_owned();
+    let mut web = json!({
+        "provider": state.web_search_provider,
+        "searxngUrl": searxng_url,
+    });
+    if !brave_key.is_empty() {
+        web["braveApiKey"] = Value::String(brave_key);
+    }
+    state.status = "Saving web search settings…".into();
+    if let Some(bridge) = bridge(state) {
+        bridge.request("config.set", json!({ "web": web }));
+    }
+    state.web_brave_key_edit = TextEdit::new("");
+}
+
+pub fn cycle_web_search_provider(state: &mut State) {
+    let order = ["auto", "duckduckgo", "duckduckgo-lite", "duckduckgo-instant", "mojeek", "wikipedia", "searxng", "brave"];
+    let idx = order.iter().position(|p| *p == state.web_search_provider).unwrap_or(0);
+    state.web_search_provider = order[(idx + 1) % order.len()].to_string();
+    save_web_search(state);
+}
+
 pub fn save_mcp_server(state: &mut State) {
     let id = state.mcp_name_edit.text.trim().to_owned();
     let command = state.mcp_command_edit.text.trim().to_owned();
@@ -1296,6 +1353,18 @@ pub fn save_mcp_server(state: &mut State) {
         .map(|scope| scope.trim().to_owned())
         .filter(|scope| !scope.is_empty())
         .collect();
+    let mut env_refs = serde_json::Map::new();
+    for part in state.mcp_env_refs_edit.text.split(',') {
+        let part = part.trim();
+        if part.is_empty() { continue; }
+        if let Some((k, v)) = part.split_once('=') {
+            let k = k.trim();
+            let v = v.trim();
+            if !k.is_empty() { env_refs.insert(k.to_owned(), Value::String(if v.is_empty() { k.to_owned() } else { v.to_owned() })); }
+        } else {
+            env_refs.insert(part.to_owned(), Value::String(part.to_owned()));
+        }
+    }
     let mut servers: Vec<Value> = state.mcp_servers.iter().map(|server| json!({
         "id": server.id,
         "command": server.command,
@@ -1310,11 +1379,14 @@ pub fn save_mcp_server(state: &mut State) {
         "args": args,
         "cwd": "",
         "permissions": permissions,
+        "envRefs": Value::Object(env_refs),
         "enabled": true,
     }));
     state.mcp_name_edit = TextEdit::new("");
     state.mcp_command_edit = TextEdit::new("");
     state.mcp_args_edit = TextEdit::new("");
+    state.mcp_permissions_edit = TextEdit::new("network");
+    state.mcp_env_refs_edit = TextEdit::new("");
     state.status = format!("Adding MCP server {id}…");
     if let Some(bridge) = bridge(state) {
         bridge.request("config.set", json!({ "mcpServers": servers }));

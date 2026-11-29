@@ -110,6 +110,21 @@ export const DEFAULT_TIMEOUTS: TimeoutsConfig = {
   tools: {},
 };
 
+export interface WebSearchConfig {
+  /** Preferred provider in auto mode: built-in keyless providers are tried first, then configured providers. */
+  provider: 'auto' | 'duckduckgo' | 'duckduckgo-lite' | 'duckduckgo-instant' | 'mojeek' | 'wikipedia' | 'searxng' | 'brave';
+  /** Optional self-hosted or public SearXNG base URL (keyless JSON API). */
+  searxngUrl: string;
+  /** Optional Brave Search API key (keyed; used only when configured/selected). */
+  braveApiKey: string;
+}
+
+export const DEFAULT_WEB_SEARCH: WebSearchConfig = {
+  provider: 'auto',
+  searxngUrl: '',
+  braveApiKey: '',
+};
+
 /** A settings-managed MCP server. Secret values are env references, never stored in the UI. */
 export interface McpServerConfig {
   id: string;
@@ -140,6 +155,8 @@ export interface AgentConfig {
   maxLlmAttempts: number;
   /** User-editable deadlines, including the streamed LLM idle deadline. */
   timeouts: TimeoutsConfig;
+  /** Web search provider configuration. Keyless providers are prioritized in auto mode. */
+  web: WebSearchConfig;
   /** External MCP servers whose tools are loaded into the qflow registry. */
   mcpServers: McpServerConfig[];
   mock: boolean;
@@ -170,6 +187,7 @@ interface StoredSettings {
   autoApprove?: boolean;
   maxSteps?: number;
   timeouts?: Partial<TimeoutsConfig>;
+  web?: Partial<WebSearchConfig>;
   mcpServers?: McpServerConfig[];
 }
 
@@ -201,6 +219,7 @@ export function saveSettings(config: AgentConfig): void {
     autoApprove: config.autoApprove,
     maxSteps: config.maxSteps,
     timeouts: config.timeouts,
+    web: config.web,
     mcpServers: config.mcpServers,
   };
   writeFileSync(file, `${JSON.stringify(stored, null, 2)}\n`, 'utf8');
@@ -249,6 +268,17 @@ export function normalizeTimeouts(value: unknown, base: TimeoutsConfig = DEFAULT
     mcpMs: clampMs(input.mcpMs ?? base.mcpMs, DEFAULT_TIMEOUTS.mcpMs),
     titleMs: clampMs(input.titleMs ?? base.titleMs, DEFAULT_TIMEOUTS.titleMs, 1_000, 60_000),
     tools,
+  };
+}
+
+const WEB_PROVIDERS = new Set<WebSearchConfig['provider']>(['auto', 'duckduckgo', 'duckduckgo-lite', 'duckduckgo-instant', 'mojeek', 'wikipedia', 'searxng', 'brave']);
+export function normalizeWebSearch(value: unknown, base: WebSearchConfig = DEFAULT_WEB_SEARCH): WebSearchConfig {
+  const input = value && typeof value === 'object' ? value as Record<string, unknown> : {};
+  const provider = String(input.provider ?? base.provider) as WebSearchConfig['provider'];
+  return {
+    provider: WEB_PROVIDERS.has(provider) ? provider : base.provider,
+    searxngUrl: String(input.searxngUrl ?? base.searxngUrl ?? '').trim(),
+    braveApiKey: String(input.braveApiKey ?? base.braveApiKey ?? '').trim(),
   };
 }
 
@@ -331,6 +361,11 @@ export function configFromEnv(): AgentConfig {
       ...(env('QFLOW_HTTP_IDLE_TIMEOUT_MS') ? { llmIdleMs: nonNegativeInt(env('QFLOW_HTTP_IDLE_TIMEOUT_MS'), DEFAULT_TIMEOUTS.llmIdleMs) } : {}),
       ...(env('QFLOW_TOOL_TIMEOUT_MS') ? { toolDefaultMs: nonNegativeInt(env('QFLOW_TOOL_TIMEOUT_MS'), DEFAULT_TIMEOUTS.toolDefaultMs) } : {}),
     }),
+    web: normalizeWebSearch({
+      ...stored.web,
+      ...(env('RUNEMAX_SEARXNG_URL') || env('SEARXNG_URL') ? { searxngUrl: env('RUNEMAX_SEARXNG_URL') || env('SEARXNG_URL') } : {}),
+      ...(env('BRAVE_SEARCH_API_KEY') ? { braveApiKey: env('BRAVE_SEARCH_API_KEY') } : {}),
+    }),
     mcpServers: normalizeMcpServers(stored.mcpServers),
     mock: env('QFLOW_MOCK') === '1',
   };
@@ -362,6 +397,11 @@ export function publicConfig(config: AgentConfig) {
     maxLlmAttempts: config.maxLlmAttempts,
     timeouts: config.timeouts,
     httpIdleTimeoutMs: config.timeouts.llmIdleMs,
+    web: {
+      provider: config.web.provider,
+      searxngUrl: config.web.searxngUrl,
+      hasBraveApiKey: Boolean(config.web.braveApiKey),
+    },
     mcpServers: publicMcpServers(config),
     mock: config.mock,
   };

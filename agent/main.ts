@@ -14,6 +14,7 @@ import {
   listProjects,
   normalizeMcpServers,
   normalizeTimeouts,
+  normalizeWebSearch,
   providerById,
   llmOptions,
   publicConfig,
@@ -28,7 +29,7 @@ import { deleteProject, exportProjectZip, requireProject } from './projects';
 import { Channel, errorKind, errorMessage } from './protocol';
 import { createToolRegistry, toolContext, type ApprovalMode, type ApprovalResponse, type ToolDeps } from './tools';
 import { setBrowserTimeout } from './tools/browser';
-import { setWebTimeout } from './tools/web';
+import { setWebSearchConfig, setWebTimeout } from './tools/web';
 import { cleanGeneratedTitle, contextTitle, sessionTitle, titlePrompt, type SessionTitleContext } from './titles';
 import { CodingAgentNode, createLLM } from './agent';
 
@@ -36,6 +37,7 @@ const channel = new Channel(line => process.stdout.write(`${line}\n`));
 let config: AgentConfig = configFromEnv();
 installHttpIdleTimeout(config.timeouts.llmIdleMs);
 setWebTimeout(config.timeouts.webMs);
+setWebSearchConfig(config.web);
 setBrowserTimeout(config.timeouts.browserMs);
 
 type DisplayMessage = {
@@ -234,6 +236,7 @@ async function commitConfig() {
   saveSettings(config);
   setHttpIdleTimeout(config.timeouts.llmIdleMs);
   setWebTimeout(config.timeouts.webMs);
+  setWebSearchConfig(config.web);
   setBrowserTimeout(config.timeouts.browserMs);
   await mcp.refresh(config);
   channel.event('config.changed', publicConfig(config));
@@ -392,13 +395,17 @@ channel
     if (params.timeouts && typeof params.timeouts === 'object') {
       next.timeouts = normalizeTimeouts(params.timeouts as Record<string, unknown>, config.timeouts);
     }
+    if (params.web && typeof params.web === 'object') {
+      next.web = normalizeWebSearch(params.web as Record<string, unknown>, config.web);
+    }
     if (Array.isArray(params.mcpServers)) {
       // The UI intentionally never receives secret values. Keep the stored env
       // references for each server id when it sends back the settings list.
       const existing = new Map(config.mcpServers.map(server => [server.id.toLowerCase(), server]));
       next.mcpServers = normalizeMcpServers(params.mcpServers).map(server => ({
         ...server,
-        envRefs: existing.get(server.id.toLowerCase())?.envRefs ?? {},
+        // Keep existing secret mappings when UI omits them; accept explicit name mappings (no values exposed).
+        envRefs: Object.keys(server.envRefs).length ? server.envRefs : (existing.get(server.id.toLowerCase())?.envRefs ?? {}),
       }));
     }
     if (providerChanged && !(typeof params.model === 'string' && params.model.trim())) {

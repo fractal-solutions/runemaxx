@@ -13,7 +13,7 @@ use crate::state::{
     new_session, refresh_process_logs, refresh_processes, remove_mcp_server, remove_process, request_delete_project,
     toggle_process_expanded,
     request_project_export, restart_process, retry_turn, save_api_key, save_maxx_home,
-    save_mcp_server, save_timeouts, select_project, select_session, send_prompt, set_approval_mode,
+    save_mcp_server, save_timeouts, save_web_search, cycle_web_search_provider, select_project, select_session, send_prompt, set_approval_mode,
     set_model, set_provider, set_ui_scale, start_process, stop, stop_process, toggle_auto_approve,
     toggle_mcp_server, toggle_theme, tool_label, ApprovalMode, ChatMessage, ProcessInfo, Role,
     SessionMeta, State, TurnPhase,
@@ -189,7 +189,20 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .frame_inset(8.0)
         .toolbar_in_panel();
 
-    if s.diff.is_some() {
+    if s.diff.is_some() && s.show_processes {
+        split = split.inspector(
+            &s.inspector,
+            |s: &mut State| &mut s.inspector,
+            row()
+                .key("right-inspector")
+                .w_full()
+                .h_full()
+                .min_w(0.0)
+                .min_h(0.0)
+                .child(col().grow(1.0).min_w(0.0).h_full().min_h(0.0).child(diff_pane(s, &k)))
+                .child(col().w(380.0).min_w(320.0).h_full().min_h(0.0).border(1.0, k.c.border_base).child(processes_panel(s, &k))),
+        );
+    } else if s.diff.is_some() {
         split = split.inspector(&s.inspector, |s: &mut State| &mut s.inspector, diff_pane(s, &k));
     } else if s.show_processes {
         split = split.inspector(&s.inspector, |s: &mut State| &mut s.inspector, processes_panel(s, &k));
@@ -640,10 +653,10 @@ fn settings(s: &State, k: &Kit) -> El {
         .key("controls")
         .w_full()
         .min_w(0.0)
-        .max_h(280.0)
+        .max_h(520.0)
         .scroll(ScrollSpec::default())
         .padding(10.0)
-        .gap(7.0)
+        .gap(8.0)
         .radius(10.0)
         .fill(k.c.layer_02)
         .border(1.0, k.c.border_base)
@@ -689,18 +702,18 @@ fn settings(s: &State, k: &Kit) -> El {
         )
         .child(ui_scale_settings(s, k))
         .child(timeout_settings(s, k))
+        .child(web_search_settings(s, k))
         .child(mcp_settings(s, k))
         .child(
-            row().w_full().min_w(0.0).gap(8.0).items_center()
+            row().w_full().min_w(0.0).gap(8.0).items_center().flex_wrap()
                 .child(text("DEFAULT").font(label(k)).color(dim(k)))
                 .child(cycle_approval_mode_button(s, k))
-                .child(text(format!("New sessions start in {}.", if s.auto_approve { "Auto" } else { "Ask" })).font(k.ty.small).color(soft(k)).truncate_middle().shrink())
-                .child(row().grow(1.0))
                 .child(
                     Button::new(if s.auto_approve { "Default · Auto" } else { "Default · Ask" })
                         .control_size(ControlSize::Small).variant(ButtonVariant::Outline)
                         .on_press(toggle_auto_approve).build(k).key("default-approval"),
-                ),
+                )
+                .child(text(format!("New sessions start in {} mode.", if s.auto_approve { "Auto" } else { "Ask" })).font(k.ty.small).color(soft(k)).w_full().min_w(0.0).wrap()),
         )
 }
 
@@ -773,6 +786,36 @@ fn timeout_settings(s: &State, k: &Kit) -> El {
         )
 }
 
+fn web_search_settings(s: &State, k: &Kit) -> El {
+    col().key("web-search-settings").w_full().min_w(0.0).gap(6.0)
+        .padding(8.0).radius(8.0).fill(k.c.layer_01).border(1.0, k.c.border_base)
+        .child(
+            row().w_full().min_w(0.0).gap(8.0).items_center().flex_wrap()
+                .child(text("WEB SEARCH").font(label(k)).color(dim(k)))
+                .child(text("keyless first, then configured/keyed").font(k.ty.small).color(soft(k)).shrink())
+                .child(row().grow(1.0))
+                .child(
+                    Button::new(format!("Provider · {}", s.web_search_provider))
+                        .control_size(ControlSize::Small).variant(ButtonVariant::Outline)
+                        .on_press(cycle_web_search_provider).build(k).key("web-search-provider").w(170.0),
+                )
+                .child(
+                    Button::new("Save").control_size(ControlSize::Small).variant(ButtonVariant::Outline)
+                        .on_press(save_web_search).build(k).key("save-web-search").w(56.0),
+                ),
+        )
+        .child(text("Auto tries built-in keyless providers first (DuckDuckGo, DDG Instant Answer, Mojeek, Wikipedia), then your configured SearXNG URL, then Brave Search API key if set.").font(k.ty.text_xsmall).color(soft(k)).w_full().min_w(0.0).wrap())
+        .child(
+            row().w_full().min_w(0.0).gap(6.0).flex_wrap().items_end()
+                .child(col().gap(2.0).grow(1.0).min_w(220.0).shrink()
+                    .child(text("SearXNG URL (keyless, optional)").font(label(k)).color(dim(k)))
+                    .child(TextInput::new(&s.web_searxng_edit).label("SearXNG base URL").placeholder("https://searx.example").on_edit(|s: &mut State| &mut s.web_searxng_edit).on_submit(|s, _tx| save_web_search(s)).build(k).key("web-searxng-url").w_full()))
+                .child(col().gap(2.0).grow(1.0).min_w(220.0).shrink()
+                    .child(text(if s.web_has_brave_key { "Brave API key (stored)" } else { "Brave API key (optional, keyed)" }).font(label(k)).color(dim(k)))
+                    .child(TextInput::new(&s.web_brave_key_edit).label("Brave API key").placeholder(if s.web_has_brave_key { "Stored · paste to replace" } else { "BSA..." }).secure().on_edit(|s: &mut State| &mut s.web_brave_key_edit).on_submit(|s, _tx| save_web_search(s)).build(k).key("web-brave-key").w_full())),
+        )
+}
+
 fn mcp_settings(s: &State, k: &Kit) -> El {
     let mut list = col().key("mcp-server-list").w_full().min_w(0.0).gap(5.0);
     for server in &s.mcp_servers {
@@ -834,17 +877,25 @@ fn mcp_settings(s: &State, k: &Kit) -> El {
                 .child(text("Env refs stay secret").font(k.ty.small).color(soft(k)).truncate_middle().shrink()),
         )
         .child(
-            text("Add stdio MCP servers. Command + args start the server; Scopes are comma-separated permissions (e.g. repo:read,network). Secrets are passed via env ref keys configured in the agent environment, never shown here.")
-                .font(k.ty.text_xsmall).color(soft(k)).w_full().min_w(0.0).wrap(),
+            col().w_full().min_w(0.0).gap(2.0)
+                .child(text("Add a stdio MCP server. Maxx starts it with Command + Args, registers its tools, and enforces Scopes before each call.").font(k.ty.text_xsmall).color(soft(k)).w_full().min_w(0.0).wrap())
+                .child(text("Secrets: set actual secret values in your agent environment/.env (e.g. ~/.runemaxx/.env or process env). Put only env ref names in “Env refs” as KEY=ENV_VAR (comma-separated). Maxx never shows secret values.").font(k.ty.text_xsmall).color(soft(k)).w_full().min_w(0.0).wrap()),
         )
         .child(list)
         .child(
-            row().key("mcp-add").w_full().min_w(0.0).gap(5.0).flex_wrap()
-                .child(TextInput::new(&s.mcp_name_edit).label("Name").placeholder("odoo").on_edit(|s: &mut State| &mut s.mcp_name_edit).on_submit(|s, _tx| save_mcp_server(s)).build(k).key("mcp-name").w(96.0))
-                .child(TextInput::new(&s.mcp_command_edit).label("Command").placeholder("bun").on_edit(|s: &mut State| &mut s.mcp_command_edit).on_submit(|s, _tx| save_mcp_server(s)).build(k).key("mcp-command").grow(1.0).min_w(110.0).shrink())
-                .child(TextInput::new(&s.mcp_args_edit).label("Args").placeholder("run mcp/odoo.ts").on_edit(|s: &mut State| &mut s.mcp_args_edit).on_submit(|s, _tx| save_mcp_server(s)).build(k).key("mcp-args").grow(1.0).min_w(110.0).shrink())
-                .child(TextInput::new(&s.mcp_permissions_edit).label("Scopes").placeholder("repo:read,network").on_edit(|s: &mut State| &mut s.mcp_permissions_edit).on_submit(|s, _tx| save_mcp_server(s)).build(k).key("mcp-permissions").w(140.0))
-                .child(Button::new("Add").control_size(ControlSize::Small).variant(ButtonVariant::Contrast).on_press(save_mcp_server).build(k).key("mcp-add-server").w(54.0)),
+            col().key("mcp-add").w_full().min_w(0.0).gap(6.0)
+                .child(
+                    row().w_full().min_w(0.0).gap(6.0).flex_wrap()
+                        .child(col().gap(2.0).w(110.0).child(text("Name").font(label(k)).color(dim(k))).child(TextInput::new(&s.mcp_name_edit).label("Server name").placeholder("odoo").on_edit(|s: &mut State| &mut s.mcp_name_edit).on_submit(|s, _tx| save_mcp_server(s)).build(k).key("mcp-name").w_full()))
+                        .child(col().gap(2.0).grow(1.0).min_w(140.0).shrink().child(text("Command").font(label(k)).color(dim(k))).child(TextInput::new(&s.mcp_command_edit).label("Executable").placeholder("bun").on_edit(|s: &mut State| &mut s.mcp_command_edit).on_submit(|s, _tx| save_mcp_server(s)).build(k).key("mcp-command").w_full()))
+                        .child(col().gap(2.0).grow(1.0).min_w(160.0).shrink().child(text("Args").font(label(k)).color(dim(k))).child(TextInput::new(&s.mcp_args_edit).label("Arguments").placeholder("run mcp/odoo.ts").on_edit(|s: &mut State| &mut s.mcp_args_edit).on_submit(|s, _tx| save_mcp_server(s)).build(k).key("mcp-args").w_full())),
+                )
+                .child(
+                    row().w_full().min_w(0.0).gap(6.0).flex_wrap().items_end()
+                        .child(col().gap(2.0).grow(1.0).min_w(160.0).shrink().child(text("Scopes (comma-separated)").font(label(k)).color(dim(k))).child(TextInput::new(&s.mcp_permissions_edit).label("Scopes").placeholder("repo:read,network").on_edit(|s: &mut State| &mut s.mcp_permissions_edit).on_submit(|s, _tx| save_mcp_server(s)).build(k).key("mcp-permissions").w_full()))
+                        .child(col().gap(2.0).grow(1.0).min_w(180.0).shrink().child(text("Env refs (KEY=ENV_VAR)").font(label(k)).color(dim(k))).child(TextInput::new(&s.mcp_env_refs_edit).label("Env refs").placeholder("ODOO_TOKEN=ODOO_TOKEN").on_edit(|s: &mut State| &mut s.mcp_env_refs_edit).on_submit(|s, _tx| save_mcp_server(s)).build(k).key("mcp-env-refs").w_full()))
+                        .child(Button::new("Add server").control_size(ControlSize::Small).variant(ButtonVariant::Contrast).on_press(save_mcp_server).build(k).key("mcp-add-server").w(88.0)),
+                ),
         )
 }
 
