@@ -1,0 +1,30 @@
+{
+  "name": "maxxcode",
+  "version": "0.1.2",
+  "description": "Install and launch the Maxx desktop coding agent from GitHub Releases.",
+  "type": "module",
+  "bin": {
+    "maxxcode": "./bin/maxxcode.js"
+  },
+  "scripts": {
+    "postinstall": "node ./lib/install.js"
+  },
+  "files": [
+    "bin/",
+    "lib/",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fractal-solutions/runemaxx.git",
+    "directory": "npm"
+  },
+  "bugs": {
+    "url": "https://github.com/fractal-solutions/runemaxx/issues"
+  },
+  "homepage": "https://github.com/fractal-solutions/runemaxx#readme",
+  "license": "MIT"
+}

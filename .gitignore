@@ -4,6 +4,7 @@
 *.log
 node_modules/
 vendor/rune/
+npm/vendor/
 
 .env
 .env.*

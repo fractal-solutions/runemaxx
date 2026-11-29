@@ -22,6 +22,15 @@ Grab the archive for your platform from **GitHub → Releases**:
 | macOS arm64 | `Maxx-<version>-macos-arm64.tar.gz` | `Maxx` |
 | Linux x64 | `Maxx-<version>-linux-x64.tar.gz` | `maxx` |
 
+Or install via npm (downloads the matching release binary on install):
+
+```bash
+npm install -g maxxcode
+# or
+bun add -g maxxcode
+maxxcode
+```
+
 Each archive contains the Rune app and a compiled `maxx-agent` executable, so Bun and Rust are **not** required. On first run, Maxx copies `.env.example` to `~/.runemaxx/.env` and starts in mock mode. Edit that file to connect a real provider. Provider and UI settings still persist in `~/.runemaxx/settings.json`.
 
 Prefer a specific agent build? Set `QFLOW_AGENT` to its path; point it at a `.ts` file to run it through Bun, or at an executable to launch it directly.
