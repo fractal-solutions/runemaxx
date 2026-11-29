@@ -3,6 +3,7 @@
  * Launch from the Rune app with: bun run agent/main.ts
  */
 import { promises as fs } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { AsyncFlow } from '@fractal-solutions/qflow';
 import { LLMNode } from '@fractal-solutions/qflow/llm';
@@ -79,6 +80,77 @@ interface TurnSnapshot {
   displayStart: number;
 }
 const lastTurns = new Map<string, TurnSnapshot>();
+
+function sessionsDirPath(): string {
+  return path.join(config.maxxHome, '.sessions');
+}
+
+function sessionFilePath(id: string): string {
+  const safe = id.replace(/[^a-zA-Z0-9_-]/g, '_');
+  return path.join(sessionsDirPath(), `${safe}.json`);
+}
+
+async function saveSession(session: Session): Promise<void> {
+  try {
+    const dir = sessionsDirPath();
+    await fs.mkdir(dir, { recursive: true });
+    const data = {
+      id: session.id,
+      title: session.title,
+      createdAt: session.createdAt,
+      updatedAt: session.updatedAt,
+      llmMessages: session.llmMessages,
+      display: session.display,
+      approvalMode: session.approvalMode,
+      allowed: [...session.allowed],
+      titleToken: session.titleToken,
+      titlePending: session.titlePending,
+      steerQueue: session.steerQueue,
+    };
+    await fs.writeFile(sessionFilePath(session.id), JSON.stringify(data), 'utf8');
+  } catch (error) {
+    process.stderr.write(`[runemaxx] failed to persist session ${session.id}: ${errorMessage(error)}\n`);
+  }
+}
+
+async function removeSessionFile(id: string): Promise<void> {
+  try { await fs.unlink(sessionFilePath(id)); } catch { /* ignore */ }
+}
+
+async function loadSessionsFromDisk(): Promise<void> {
+  try {
+    const dir = sessionsDirPath();
+    await fs.mkdir(dir, { recursive: true });
+    const entries = await fs.readdir(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      try {
+        const raw = await fs.readFile(path.join(dir, entry.name), 'utf8');
+        const data = JSON.parse(raw);
+        if (!data || typeof data.id !== 'string') continue;
+        const session: Session = {
+          id: data.id,
+          title: typeof data.title === 'string' ? data.title : 'New session',
+          createdAt: Number(data.createdAt) || Date.now(),
+          updatedAt: Number(data.updatedAt) || Date.now(),
+          llmMessages: Array.isArray(data.llmMessages) ? data.llmMessages : [],
+          display: Array.isArray(data.display) ? data.display : [],
+          running: false,
+          approvalMode: ['ask', 'auto', 'locked'].includes(data.approvalMode) ? data.approvalMode : 'ask',
+          allowed: new Set(Array.isArray(data.allowed) ? data.allowed.filter((x: unknown) => typeof x === 'string') : []),
+          titleToken: Number(data.titleToken) || 0,
+          titlePending: Boolean(data.titlePending),
+          steerQueue: Array.isArray(data.steerQueue) ? data.steerQueue.filter((x: unknown) => typeof x === 'string') : [],
+        };
+        sessions.set(session.id, session);
+      } catch (error) {
+        process.stderr.write(`[runemaxx] failed to load session ${entry.name}: ${errorMessage(error)}\n`);
+      }
+    }
+  } catch (error) {
+    process.stderr.write(`[runemaxx] failed to load sessions: ${errorMessage(error)}\n`);
+  }
+}
 const notify = (method: string, params: Record<string, unknown>) => channel.event(method, params);
 const processes = new ProcessRegistry(notify);
 
@@ -126,6 +198,7 @@ const toolDeps: ToolDeps = {
     session.updatedAt = Date.now();
     channel.event('session.restored', { sessionId: session.id });
     channel.event('session.updated', sessionMeta(session));
+    void saveSession(session);
   },
 };
 
@@ -297,6 +370,7 @@ async function finalizeSessionTitle(session: Session, context: SessionTitleConte
   session.titlePending = false;
   session.updatedAt = Date.now();
   channel.event('session.updated', sessionMeta(session));
+  void saveSession(session);
 }
 
 /** Start or replay a turn. Replay rewinds the session to before the same user message. */
@@ -312,12 +386,8 @@ async function startTurn(session: Session, text: string, replay: boolean) {
     session.display.length = prior.displayStart;
   }
 
-  // Keep the token if a previous attempt failed before the title was finalized.
-  let titleToken = session.titlePending && session.titleToken > 0 ? session.titleToken : 0;
   if (session.title === 'New session' && !replay) {
     session.title = sessionTitle(clean);
-    titleToken = ++session.titleToken;
-    session.titlePending = true;
   }
 
   const llmStart = session.llmMessages.length;
@@ -336,21 +406,13 @@ async function startTurn(session: Session, text: string, replay: boolean) {
   const node = new CodingAgentNode({ channel, llm, session, registry, config: () => config, emit });
   session.controller = node.controller;
   channel.event('session.updated', sessionMeta(session));
+  void saveSession(session);
   channel.event('turn.start', { sessionId: session.id, replay });
 
   void (async () => {
     try {
       const answer = await new AsyncFlow(node).runAsync({});
       emit('turn.end', { sessionId: session.id, ok: true, kind: 'ok', text: answer ?? '' });
-      if (titleToken > 0) {
-        void finalizeSessionTitle(session, {
-          prompt: clean,
-          answer: answer ?? '',
-          tools: session.display.slice(displayStart + 1)
-            .filter(message => message.role === 'tool')
-            .map(message => message.name ?? ''),
-        }, titleToken);
-      }
     } catch (error) {
       const kind = errorKind(error);
       const message = errorMessage(error);
@@ -371,6 +433,7 @@ async function startTurn(session: Session, text: string, replay: boolean) {
       session.running = false;
       session.controller = undefined;
       channel.event('session.updated', sessionMeta(session));
+    void saveSession(session);
     }
   })();
 
@@ -513,6 +576,7 @@ channel
   .on('session.new', () => {
     const session = newSession();
     channel.event('session.added', sessionMeta(session));
+    void saveSession(session);
     return sessionMeta(session);
   })
   .on('session.list', () => [...sessions.values()].sort((a, b) => b.updatedAt - a.updatedAt).map(sessionMeta))
@@ -529,6 +593,7 @@ channel
     session.allowed.clear();
     session.updatedAt = Date.now();
     channel.event('session.updated', sessionMeta(session));
+    void saveSession(session);
     return sessionMeta(session);
   })
   .on('session.delete', params => {
@@ -537,6 +602,7 @@ channel
     if (session?.running) session.controller?.abort(new Error('Session deleted'));
     sessions.delete(id);
     lastTurns.delete(id);
+    void removeSessionFile(id);
     void Promise.all(processes.list(id).map(process => processes.stop(process.id).catch(() => undefined)));
     return { ok: true };
   })
@@ -555,6 +621,7 @@ channel
       session.updatedAt = Date.now();
       channel.event('turn.steer', { sessionId: session.id, text });
       channel.event('session.updated', sessionMeta(session));
+    void saveSession(session);
       return { ok: true, steered: true };
     }
     return startTurn(session, text, false);
@@ -570,6 +637,8 @@ channel
     setTimeout(() => process.exit(0), 20);
     return { ok: true };
   });
+
+await loadSessionsFromDisk();
 
 // Tools from configured MCP servers must be in the registry before the UI asks for initialize.
 await mcp.refresh(config);

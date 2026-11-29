@@ -52,16 +52,16 @@ impl ApprovalMode {
     pub fn label(self) -> &'static str {
         match self {
             ApprovalMode::Ask => "Ask",
-            ApprovalMode::Auto => "Auto",
-            ApprovalMode::Locked => "Locked",
+            ApprovalMode::Auto => "Auto-safe",
+            ApprovalMode::Locked => "Review all",
         }
     }
 
     pub fn detail(self) -> &'static str {
         match self {
-            ApprovalMode::Ask => "Ask every action",
-            ApprovalMode::Auto => "Routine actions flow",
-            ApprovalMode::Locked => "Nothing bypasses a prompt",
+            ApprovalMode::Ask => "Prompt before approval-gated actions",
+            ApprovalMode::Auto => "Run safe actions automatically; risky actions still prompt",
+            ApprovalMode::Locked => "Prompt before every action, including safe ones",
         }
     }
 
@@ -328,6 +328,7 @@ pub struct State {
     pub status: String,
     pub diagnostics: Vec<DiagnosticEntry>,
     pub show_diagnostics: bool,
+    pub show_project_picker: bool,
     pub pending_session_get: Option<String>,
     pub draft: TextEdit,
     pub api_key_edit: TextEdit,
@@ -360,6 +361,7 @@ pub struct State {
     pub mcp_servers: Vec<McpServerInfo>,
     pub processes: Vec<ProcessInfo>,
     pub expanded_processes: BTreeSet<String>,
+    pub expanded_tools: BTreeSet<String>,
     pub sidebar: PaneState,
     pub inspector: PaneState,
     pub bridge: Option<Bridge>,
@@ -412,6 +414,7 @@ impl Default for State {
             status: "Connecting to runemaxx agent…".into(),
             diagnostics: Vec::new(),
             show_diagnostics: false,
+            show_project_picker: true,
             pending_session_get: None,
             draft: TextEdit::new(""),
             api_key_edit: TextEdit::new(""),
@@ -444,6 +447,7 @@ impl Default for State {
             mcp_servers: Vec::new(),
             processes: Vec::new(),
             expanded_processes: BTreeSet::new(),
+            expanded_tools: BTreeSet::new(),
             sidebar: PaneState::new(248.0).range(180.0, 420.0),
             inspector: PaneState::new(420.0).range(260.0, 1100.0),
             bridge: None,
@@ -495,6 +499,7 @@ pub fn push_diagnostic(state: &mut State, message: impl Into<String>) {
     if state.diagnostics.len() > 200 {
         state.diagnostics.remove(0);
     }
+    state.show_diagnostics = true;
 }
 
 pub fn clear_diagnostics(state: &mut State) {
@@ -941,6 +946,9 @@ pub fn apply_response(
         }
         "workspace.list" | "workspace.create" | "workspace.select" | "workspace.delete" => {
             apply_workspace(state, result);
+            if matches!(method, "workspace.create" | "workspace.select") {
+                state.show_project_picker = false;
+            }
             state.status = match method {
                 "workspace.create" => format!(
                     "Created project folder · {} — now working in it.",
@@ -1616,6 +1624,12 @@ pub fn remove_process(state: &mut State, id: String) {
 pub fn toggle_process_expanded(state: &mut State, id: String) {
     if !state.expanded_processes.insert(id.clone()) {
         state.expanded_processes.remove(&id);
+    }
+}
+
+pub fn toggle_tool_expanded(state: &mut State, id: String) {
+    if !state.expanded_tools.insert(id.clone()) {
+        state.expanded_tools.remove(&id);
     }
 }
 

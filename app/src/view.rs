@@ -11,7 +11,7 @@ use crate::state::{
     answer_approval, cancel_delete_project, clear_diagnostics, close_diff, confirm_delete_project, toggle_diagnostics,
     copy_process_logs, create_project, cycle_approval_mode, delete_session, diagnostics_text,
     new_session, refresh_process_logs, refresh_processes, remove_mcp_server, remove_process, request_delete_project,
-    toggle_process_expanded,
+    toggle_process_expanded, toggle_tool_expanded,
     request_project_export, restart_process, retry_turn, save_api_key, save_maxx_home,
     save_mcp_server, save_timeouts, save_web_search, cycle_web_search_provider, select_project, select_session, send_prompt, set_approval_mode,
     set_model, set_provider, set_ui_scale, start_process, stop_process, toggle_auto_approve,
@@ -119,9 +119,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(if s.show_settings { settings(s, &k) } else { el_none() })
         .child(transcript(s, &k).grow(1.0))
         .child(approvals(s, &k))
+        .child(diagnostics(s, &k))
         .child(turn_banner(s, &k))
         .child(composer(s, &k))
-        .child(diagnostics(s, &k));
+        .child(project_picker(s, &k));
 
     let running = s.processes.iter().filter(|p| p.status == "running").count();
     let failed = s.processes.iter().filter(|p| p.status != "running" && p.exit_code.unwrap_or(0) != 0).count();
@@ -184,16 +185,14 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 )
                 .child(processes_control)
                 .child({
-                    let diag_count = s.diagnostics.len();
-                    let label = if diag_count > 0 { format!("Diag {diag_count}") } else { "Diag".into() };
-                    let has = diag_count > 0;
-                    Button::new(label)
+                    let has = !s.diagnostics.is_empty();
+                    Button::new("⚠")
                         .control_size(ControlSize::Small)
-                        .variant(if s.show_diagnostics { ButtonVariant::Contrast } else { ButtonVariant::Outline })
+                        .variant(if s.show_diagnostics { ButtonVariant::Contrast } else if has { ButtonVariant::Outline } else { ButtonVariant::Ghost })
                         .on_press(toggle_diagnostics)
                         .build(&k)
                         .key("diagnostics-toggle")
-                        .w(if has { 72.0 } else { 52.0 })
+                        .w(32.0)
                 })
                 .child(
                     Button::new("Controls")
@@ -327,8 +326,8 @@ fn header(s: &State, k: &Kit) -> El {
             .variant(if mode == m { ButtonVariant::Contrast } else { ButtonVariant::Outline })
             .on_press(move |s: &mut State| set_approval_mode(s, m))
             .build(k)
-            .key(format!("approval-mode-{}", m.label()))
-            .w(54.0)
+            .key(format!("approval-mode-{}", m.wire()))
+            .w(78.0)
     }));
     let nexus_active = s.prefer_mcp_tools;
     let nexus = row()
@@ -577,8 +576,9 @@ fn project_panel(s: &State, k: &Kit) -> El {
         }
         if s.projects.is_empty() {
             list = list.child(
-                text("No folders yet — create one below to start a project.")
-                    .font(k.ty.small).color(soft(k)).w_full().wrap().max_lines(2),
+                col().w_full().gap(4.0)
+                    .child(text("No projects yet").font(k.ty.small_medium).color(ink(k)))
+                    .child(text("Create your first project below, or open an existing folder in your MAXX home.").font(k.ty.small).color(soft(k)).w_full().wrap()),
             );
         } else if s.projects.len() > SHOWN {
             list = list.child(
@@ -593,8 +593,12 @@ fn project_panel(s: &State, k: &Kit) -> El {
             .min_h(0.0)
             .gap(7.0)
             .child(
-                text("Select a project · ZIP to export · × to delete.")
-                    .font(k.ty.small).color(dim(k)).w_full().min_w(0.0).wrap().max_lines(2),
+                text(if s.projects.is_empty() {
+                    "Create a project folder to get started, or add one in your MAXX home."
+                } else {
+                    "Select a project to work in · ZIP to export · × to delete."
+                })
+                    .font(k.ty.small).color(if s.projects.is_empty() { soft(k) } else { dim(k) }).w_full().min_w(0.0).wrap().max_lines(2),
             )
             .child(list)
             .child(
@@ -631,7 +635,7 @@ fn project_panel(s: &State, k: &Kit) -> El {
         .padding(10.0)
         .radius(8.0)
         .fill(k.c.layer_02)
-        .border(1.0, k.c.border_base)
+        .border(1.0, if s.projects.is_empty() { accent(k) } else { k.c.border_base })
         .child(
             row().key("project-caption").w_full().items_center()
                 .child(text("PROJECTS").font(label(k)).color(dim(k)))
@@ -639,6 +643,99 @@ fn project_panel(s: &State, k: &Kit) -> El {
                 .child(text(format!("{:02}", s.projects.len())).font(k.ty.small).color(soft(k))),
         )
         .child(body)
+}
+
+fn project_picker(s: &State, k: &Kit) -> El {
+    if !s.show_project_picker {
+        return el_none();
+    }
+    let mut project_list = col().key("picker-projects").w_full().min_w(0.0).gap(6.0).max_h(sc(260.0, k)).scroll(ScrollSpec::default());
+    if s.projects.is_empty() {
+        project_list = project_list.child(
+            text("No projects found in your MAXX home yet. Create one below to get started.")
+                .font(k.ty.small).color(soft(k)).w_full().wrap(),
+        );
+    } else {
+        for project in s.projects.iter().take(30) {
+            let select_path = project.path.clone();
+            let active = project.path == s.cwd;
+            project_list = project_list.child(
+                Button::new(if active { format!("•  {}  (current)", project.name) } else { project.name.clone() })
+                    .control_size(ControlSize::Small)
+                    .variant(if active { ButtonVariant::Contrast } else { ButtonVariant::Outline })
+                    .on_press(move |s: &mut State| select_project(s, select_path.clone()))
+                    .build(k)
+                    .key(format!("picker-project-{}", project.name))
+                    .w_full(),
+            );
+        }
+    }
+
+    col()
+        .key("project-picker-overlay")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .fill(k.c.page)
+        .center()
+        .raise()
+        .child(
+            col()
+                .key("project-picker-card")
+                .w(560.0)
+                .max_w(560.0)
+                .min_w(0.0)
+                .padding(24.0)
+                .gap(14.0)
+                .radius(12.0)
+                .fill(k.c.layer_02)
+                .border(1.0, k.c.border_base)
+                .child(text("Welcome to Maxx").font(title(k)).color(ink(k)))
+                .child(text("Choose a project to work in, or create a new one. Projects keep your sessions, files, and agent work organized.").font(k.ty.body).color(soft(k)).w_full().wrap())
+                .child(
+                    col().w_full().gap(6.0)
+                        .child(text("EXISTING PROJECTS").font(label(k)).color(dim(k)))
+                        .child(project_list),
+                )
+                .child(
+                    col().w_full().gap(6.0)
+                        .child(text("CREATE NEW PROJECT").font(label(k)).color(dim(k)))
+                        .child(
+                            row().w_full().gap(8.0).items_center()
+                                .child(
+                                    TextInput::new(&s.new_project_edit)
+                                        .label("New project")
+                                        .placeholder("e.g. my-app")
+                                        .on_edit(|s: &mut State| &mut s.new_project_edit)
+                                        .on_submit(|s, _tx| create_project(s))
+                                        .build(k)
+                                        .key("picker-new-project")
+                                        .grow(1.0)
+                                        .min_w(0.0)
+                                        .shrink(),
+                                )
+                                .child(
+                                    Button::new("Create")
+                                        .control_size(ControlSize::Small)
+                                        .variant(ButtonVariant::Contrast)
+                                        .on_press(create_project)
+                                        .build(k)
+                                        .key("picker-create-project")
+                                        .w(72.0),
+                                ),
+                        ),
+                )
+                .child(
+                    row().w_full().gap(8.0).items_center().justify_end()
+                        .child(
+                            Button::new("Continue in current folder")
+                                .control_size(ControlSize::Small)
+                                .variant(ButtonVariant::Ghost)
+                                .on_press(|s: &mut State| s.show_project_picker = false)
+                                .build(k)
+                                .key("picker-dismiss")
+                                .w(180.0),
+                        ),
+                ),
+        )
 }
 
 fn ui_scale_settings(s: &State, k: &Kit) -> El {
@@ -666,34 +763,45 @@ fn ui_scale_settings(s: &State, k: &Kit) -> El {
 }
 
 fn settings(s: &State, k: &Kit) -> El {
-    let mut providers = row().key("providers").gap(5.0).items_center().flex_wrap()
+    let provider_buttons = row().key("providers").gap(5.0).items_center().flex_wrap()
         .children(s.providers.iter().map(|p| {
             let provider = p.id.clone();
+            let selected = s.provider == p.id;
             Button::new(p.label.clone())
                 .control_size(ControlSize::Small)
-                .variant(if s.provider == p.id { ButtonVariant::Contrast } else { ButtonVariant::Outline })
+                .variant(if selected { ButtonVariant::Contrast } else { ButtonVariant::Outline })
                 .on_press(move |s: &mut State| set_provider(s, provider.clone()))
                 .build(k)
                 .key(format!("provider-{}-panel", p.id))
         }));
 
-    if let Some(current) = s.providers.iter().find(|p| p.id == s.provider) {
-        let models = current.models.clone();
-        let offset = models.iter().position(|m| m == &s.model).unwrap_or(0);
-        let next = models.get((offset + 1) % models.len().max(1)).cloned().unwrap_or_default();
-        providers = providers.child(
-            Button::new(format!("Model · {}", if s.model.is_empty() { "—" } else { &s.model }))
-                .control_size(ControlSize::Small)
-                .variant(ButtonVariant::Outline)
-                .on_press(move |s: &mut State| set_model(s, next.clone()))
-                .build(k)
-                .key("model-cycle"),
-        );
-    }
+    let model_buttons = if let Some(current) = s.providers.iter().find(|p| p.id == s.provider) {
+        let mut row_el = row().key("models").gap(5.0).items_center().flex_wrap();
+        for m in &current.models {
+            let model = m.clone();
+            let selected = s.model == *m;
+            row_el = row_el.child(
+                Button::new(m.clone())
+                    .control_size(ControlSize::Small)
+                    .variant(if selected { ButtonVariant::Contrast } else { ButtonVariant::Outline })
+                    .on_press(move |s: &mut State| set_model(s, model.clone()))
+                    .build(k)
+                    .key(format!("model-{}", m.replace(['.', ':', '/'], "-"))),
+            );
+        }
+        if current.models.is_empty() {
+            row_el = row_el.child(text("No models configured").font(k.ty.small).color(dim(k)));
+        }
+        row_el
+    } else {
+        row().key("models").child(text("Select a provider").font(k.ty.small).color(dim(k)))
+    };
 
     let key_ready = s.has_key || s.providers.iter()
         .find(|p| p.id == s.provider)
         .map_or(false, |p| !p.needs_key);
+    let current_provider = s.providers.iter().find(|p| p.id == s.provider);
+    let needs_key = current_provider.map_or(true, |p| p.needs_key);
 
     col()
         .key("controls")
@@ -707,29 +815,42 @@ fn settings(s: &State, k: &Kit) -> El {
         .fill(k.c.layer_02)
         .border(1.0, k.c.border_base)
         .child(
-            row().w_full().min_w(0.0).items_center().gap(6.0)
-                .child(text("MODEL").font(label(k)).color(dim(k)))
-                .child(providers.grow(1.0).min_w(0.0).shrink())
+            col().w_full().min_w(0.0).gap(6.0)
                 .child(
-                    row().padding(3.0).px(7.0).radius(6.0)
-                        .fill(if key_ready { k.c.success.bg } else { k.c.danger.bg })
-                        .border(1.0, if key_ready { success(k) } else { danger(k) })
-                        .child(text(if key_ready { "KEY READY" } else { "KEY NEEDED" }).font(label(k)).color(if key_ready { success(k) } else { danger(k) })),
-                ),
-        )
-        .child(
-            row().w_full().min_w(0.0).gap(6.0).items_center()
-                .child(
-                    TextArea::new(&s.api_key_edit)
-                        .label("API key")
-                        .placeholder(if s.has_key { "Stored · paste to replace" } else { "Paste API key" })
-                        .secure().plain().width(None).rows(1)
-                        .on_edit(|s: &mut State| &mut s.api_key_edit)
-                        .build(k)
-                        .key("api-key")
-                        .grow(1.0).min_w(0.0).shrink(),
+                    row().w_full().min_w(0.0).gap(8.0).items_center()
+                        .child(text("MODEL SETTINGS").font(label(k)).color(dim(k)))
+                        .child(row().grow(1.0))
+                        .child(
+                            row().padding(3.0).px(7.0).radius(6.0)
+                                .fill(if key_ready { k.c.success.bg } else { k.c.danger.bg })
+                                .border(1.0, if key_ready { success(k) } else { danger(k) })
+                                .child(text(if key_ready { "KEY READY" } else { "KEY NEEDED" }).font(label(k)).color(if key_ready { success(k) } else { danger(k) })),
+                        ),
                 )
-                .child(Button::new("Save key").control_size(ControlSize::Small).on_press(save_api_key).build(k).key("save-key").w(72.0)),
+                .child(
+                    row().w_full().min_w(0.0).gap(8.0).items_start()
+                        .child(text("Provider").font(k.ty.small_medium).color(soft(k)).w(64.0))
+                        .child(provider_buttons.grow(1.0).min_w(0.0).shrink()),
+                )
+                .child(
+                    row().w_full().min_w(0.0).gap(8.0).items_start()
+                        .child(text("Model").font(k.ty.small_medium).color(soft(k)).w(64.0))
+                        .child(model_buttons.grow(1.0).min_w(0.0).shrink()),
+                )
+                .child(
+                    row().w_full().min_w(0.0).gap(6.0).items_center()
+                        .child(
+                            TextArea::new(&s.api_key_edit)
+                                .label("API key")
+                                .placeholder(if !needs_key { "No API key required for this provider" } else if s.has_key { "Stored · paste to replace" } else { "Paste API key" })
+                                .secure().plain().width(None).rows(1)
+                                .on_edit(|s: &mut State| &mut s.api_key_edit)
+                                .build(k)
+                                .key("api-key")
+                                .grow(1.0).min_w(0.0).shrink(),
+                        )
+                        .child(Button::new("Save key").control_size(ControlSize::Small).on_press(save_api_key).build(k).key("save-key").w(72.0)),
+                ),
         )
         .child(
             row().w_full().min_w(0.0).gap(6.0).items_center()
@@ -755,11 +876,11 @@ fn settings(s: &State, k: &Kit) -> El {
                 .child(text("DEFAULT").font(label(k)).color(dim(k)))
                 .child(cycle_approval_mode_button(s, k))
                 .child(
-                    Button::new(if s.auto_approve { "Default · Auto" } else { "Default · Ask" })
+                    Button::new(if s.auto_approve { "Default: Auto-safe" } else { "Default: Ask" })
                         .control_size(ControlSize::Small).variant(ButtonVariant::Outline)
                         .on_press(toggle_auto_approve).build(k).key("default-approval"),
                 )
-                .child(text(format!("New sessions start in {} mode.", if s.auto_approve { "Auto" } else { "Ask" })).font(k.ty.small).color(soft(k)).w_full().min_w(0.0).wrap()),
+                .child(text(format!("New sessions start in {} mode. {}", if s.auto_approve { "Auto-safe" } else { "Ask" }, if s.auto_approve { "Safe actions run automatically; risky actions still prompt." } else { "Approval-gated actions prompt before running." })).font(k.ty.small).color(soft(k)).w_full().min_w(0.0).wrap()),
         )
         .child(
             col().w_full().min_w(0.0).gap(4.0)
@@ -986,13 +1107,13 @@ fn mcp_settings(s: &State, k: &Kit) -> El {
 }
 
 fn cycle_approval_mode_button(s: &State, k: &Kit) -> El {
-    Button::new(format!("Cycle · {}", s.selected_mode().label()))
+    Button::new(format!("Mode · {}", s.selected_mode().label()))
         .control_size(ControlSize::Small)
         .variant(ButtonVariant::Outline)
         .on_press(cycle_approval_mode)
         .build(k)
         .key("approval-mode-cycle")
-        .w(92.0)
+        .w(108.0)
 }
 
 fn transcript(s: &State, k: &Kit) -> El {
@@ -1014,12 +1135,14 @@ fn transcript(s: &State, k: &Kit) -> El {
                         .child(text("M").font(title(k)).color(k.c.text_contrast))
                 })
                 .child(text("Maxx is ready.").font(title(k)).color(ink(k)))
-                .child(text("Tell runemaxx what to inspect, build, or verify.").font(k.ty.body).color(soft(k))),
+                .child(text("I can read, search, and edit code in your project; run shell commands and manage long-running processes; search the web and fetch pages; work with databases, spreadsheets, and PDFs; and use browser, checkpoint, and configured MCP/Nexus tools when available.").font(k.ty.body).color(soft(k)).w_full().max_w(720.0).wrap())
+                .child(text("Pick a project, choose an approval mode, then ask me to inspect, build, debug, or verify something.").font(k.ty.small).color(dim(k)).w_full().max_w(720.0).wrap()),
         );
     }
     let mut prev_role: Option<Role> = None;
     for (index, message) in s.messages.iter().enumerate() {
-        inner = inner.child(message_view(message, index, prev_role, k));
+        let expanded = s.expanded_tools.contains(&message.id);
+        inner = inner.child(message_view(message, index, prev_role, expanded, k));
         prev_role = Some(message.role);
     }
 
@@ -1032,7 +1155,7 @@ fn transcript(s: &State, k: &Kit) -> El {
         .child(row().key("transcript-column").w_full().justify_center().child(inner))
 }
 
-fn message_view(message: &ChatMessage, index: usize, prev: Option<Role>, k: &Kit) -> El {
+fn message_view(message: &ChatMessage, index: usize, prev: Option<Role>, expanded: bool, k: &Kit) -> El {
     let key = format!("msg-{index}");
     let grouped_agent = matches!(prev, Some(Role::Assistant | Role::Tool));
     match message.role {
@@ -1082,6 +1205,8 @@ fn message_view(message: &ChatMessage, index: usize, prev: Option<Role>, k: &Kit
         Role::Tool => {
             let failed = message.error.is_some();
             let tone = if failed { danger(k) } else { success(k) };
+            let toggle_id = message.id.clone();
+            let chevron = if expanded { "▾" } else { "▸" };
             let mut card = col()
                 .key(key)
                 .w_full()
@@ -1093,6 +1218,8 @@ fn message_view(message: &ChatMessage, index: usize, prev: Option<Role>, k: &Kit
                 .border(1.0, k.c.border_base)
                 .child(
                     row().w_full().min_w(0.0).gap(8.0).items_center()
+                        .on_press(move |s: &mut State| toggle_tool_expanded(s, toggle_id.clone()))
+                        .child(text(chevron).font(k.ty.small_medium).color(dim(k)).w(12.0))
                         .child(el().size(6.0, 6.0).radius(3.0).fill(tone))
                         .child(text("TOOL").font(label(k)).color(dim(k)))
                         .child(text(tool_label(&message.name)).font(k.ty.small_medium).color(ink(k)).truncate_middle().shrink())
@@ -1102,20 +1229,53 @@ fn message_view(message: &ChatMessage, index: usize, prev: Option<Role>, k: &Kit
                 .child(
                     text(tool_args_label(&message.name, &message.args))
                         .font(k.ty.small_medium).color(ink(k))
-                        .wrap().max_lines(2).min_w(0.0).shrink().selectable(true),
+                        .wrap().max_lines(if expanded { 6 } else { 2 }).min_w(0.0).shrink().selectable(true),
                 );
 
             if let Some(error) = &message.error {
                 card = card.child(
                     text(error.clone()).font(k.ty.small).color(tone)
-                        .wrap().max_lines(3).min_w(0.0).shrink().selectable(true),
+                        .wrap().max_lines(if expanded { 20 } else { 3 }).min_w(0.0).shrink().selectable(true),
                 );
             } else {
                 card = card.child(
                     text(tool_result_label(&message.name, message.result.as_ref()))
                         .font(k.ty.small).color(soft(k))
-                        .wrap().max_lines(3).min_w(0.0).shrink().selectable(true),
+                        .wrap().max_lines(if expanded { 12 } else { 3 }).min_w(0.0).shrink().selectable(true),
                 );
+            }
+
+            if expanded {
+                let args_pretty = serde_json::to_string_pretty(&message.args).unwrap_or_else(|_| message.args.to_string());
+                card = card.child(
+                    col().w_full().min_w(0.0).gap(4.0)
+                        .child(text("ARGS").font(label(k)).color(dim(k)))
+                        .child(
+                            text(args_pretty).font(k.ty.mono).color(soft(k))
+                                .w_full().min_w(0.0).wrap().max_lines(24).selectable(true),
+                        ),
+                );
+                if let Some(result) = &message.result {
+                    let result_pretty = serde_json::to_string_pretty(result).unwrap_or_else(|_| result.to_string());
+                    card = card.child(
+                        col().w_full().min_w(0.0).gap(4.0)
+                            .child(text("RESULT").font(label(k)).color(dim(k)))
+                            .child(
+                                text(result_pretty).font(k.ty.mono).color(ink(k))
+                                    .w_full().min_w(0.0).wrap().max_lines(30).selectable(true),
+                            ),
+                    );
+                }
+                if let Some(error) = &message.error {
+                    card = card.child(
+                        col().w_full().min_w(0.0).gap(4.0)
+                            .child(text("ERROR").font(label(k)).color(danger(k)))
+                            .child(
+                                text(error.clone()).font(k.ty.mono).color(danger(k))
+                                    .w_full().min_w(0.0).wrap().max_lines(20).selectable(true),
+                            ),
+                    );
+                }
             }
 
             if let Some(diff) = message.diff.clone() {
@@ -1380,7 +1540,7 @@ fn diagnostics(s: &State, k: &Kit) -> El {
         return el_none();
     }
     let count = s.diagnostics.len();
-    let mut list = col().key("diagnostics-list").w_full().min_w(0.0).gap(0.0).max_h(sc(180.0, k)).scroll(ScrollSpec::default());
+    let mut list = col().key("diagnostics-list").w_full().min_w(0.0).gap(0.0).max_h(sc(220.0, k)).scroll(ScrollSpec::default());
     if count == 0 {
         list = list.child(text("No diagnostics yet.").font(k.ty.small).color(dim(k)).px(2.0).py(4.0));
     } else {
@@ -1424,12 +1584,11 @@ fn diagnostics(s: &State, k: &Kit) -> El {
     }
     row()
         .key("diagnostics-dock")
-        .pin(None, Some(0.0), Some(sc(92.0, k)), Some(0.0))
         .w_full()
         .min_w(0.0)
         .justify_center()
         .px(20.0)
-        .raise()
+        .pb(8.0)
         .child(
             col()
                 .key("diagnostics")
@@ -1457,6 +1616,10 @@ fn diagnostics(s: &State, k: &Kit) -> El {
                         .child(
                             Button::new("Clear").control_size(ControlSize::Small).variant(ButtonVariant::Ghost)
                                 .on_press(clear_diagnostics).build(k).key("clear-diagnostics").w(52.0),
+                        )
+                        .child(
+                            Button::new("×").control_size(ControlSize::Small).variant(ButtonVariant::Ghost)
+                                .on_press(|s: &mut State| s.show_diagnostics = false).build(k).key("close-diagnostics").w(28.0),
                         ),
                 )
                 .child(list),

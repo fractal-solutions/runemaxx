@@ -5,7 +5,7 @@ import { mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Database } from 'bun:sqlite';
-import { contextTitle, sessionTitle } from './titles';
+import { sessionTitle } from './titles';
 import { DEFAULT_TIMEOUTS } from './config';
 import { ProcessRegistry } from './processes';
 import { createToolRegistry } from './tools';
@@ -245,17 +245,10 @@ try {
   const readToolEnd = events.find(e => e.method === 'tool.end' && e.params.name === 'repo_read_file');
   if (!readToolEnd || readToolEnd.params.error) throw new Error('repo_read_file did not execute');
   if (readToolEnd.params.result?.path !== 'package.json') throw new Error('unexpected read_file result');
-  const fallbackTitle = sessionTitle('Inspect package.json and report back.');
-  const expectedTitle = contextTitle({
-    prompt: 'Inspect package.json and report back.',
-    answer: 'Done. I inspected the workspace; the agent bridge and its tool loop are wired correctly.',
-    tools: ['repo_read_file'],
-  });
-  if (expectedTitle === fallbackTitle) throw new Error('context title is still the prompt extract');
+  const expectedTitle = sessionTitle('Inspect package.json and report back.');
   await waitForWhere('session.updated', params => params.id === session.id && params.title === expectedTitle);
   const titled = await request('session.get', { id: session.id });
-  if (titled.title !== expectedTitle) throw new Error(`session title was not context-based: ${titled.title}`);
-  if (titled.title === fallbackTitle) throw new Error('sidebar still shows the prompt-derived title');
+  if (titled.title !== expectedTitle) throw new Error(`session title did not stick to prompt-derived name: ${titled.title}`);
   if (titled.title.length > 28) throw new Error(`session title will not fit: ${titled.title}`);
 
   resetLog();
