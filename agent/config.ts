@@ -193,18 +193,6 @@ export const DEFAULT_BUILTIN_MCPS: McpServerConfig[] = [
     enabled: false,
     builtin: true,
   },
-  {
-    id: 'builtin-pdf',
-    name: 'PDF Manipulation MCP',
-    description: 'Official MCP PDF server. Runs via npx (Node.js required).',
-    command: 'npx',
-    args: ['-y', '@modelcontextprotocol/server-pdf', '--stdio'],
-    cwd: '',
-    permissions: ['repo:read', 'repo:write'],
-    envRefs: {},
-    enabled: false,
-    builtin: true,
-  },
 ];
 
 export interface AgentConfig {
@@ -390,6 +378,8 @@ export function normalizeMcpServers(value: unknown): McpServerConfig[] {
   return servers;
 }
 
+const REMOVED_BUILTIN_MCP_IDS = new Set(['builtin-pdf']);
+
 export function mergeBuiltinMcpServers(servers: McpServerConfig[]): McpServerConfig[] {
   const byId = new Map(servers.map(s => [s.id.toLowerCase(), s]));
   const merged: McpServerConfig[] = [];
@@ -410,7 +400,10 @@ export function mergeBuiltinMcpServers(servers: McpServerConfig[]): McpServerCon
       merged.push({ ...builtin });
     }
   }
-  for (const server of byId.values()) merged.push({ ...server, builtin: server.builtin === true });
+  for (const server of byId.values()) {
+    if (REMOVED_BUILTIN_MCP_IDS.has(server.id.toLowerCase())) continue;
+    merged.push({ ...server, builtin: server.builtin === true });
+  }
   return merged;
 }
 

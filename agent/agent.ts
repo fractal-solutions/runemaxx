@@ -119,7 +119,6 @@ export const NEXUS_MCP_EQUIVALENTS: Record<string, string[]> = {
   'builtin-serena': ['repo_grep', 'repo_read_file', 'repo_read_many', 'repo_glob'],
   'builtin-rea': ['repo_grep', 'repo_read_file', 'repo_read_many'],
   'builtin-excel': ['spreadsheet'],
-  'builtin-pdf': ['pdf_extract'],
 };
 
 const safeMcpName = (value: string): string => value.replace(/[^A-Za-z0-9_]/g, '_').replace(/^_+|_+$/g, '') || 'tool';

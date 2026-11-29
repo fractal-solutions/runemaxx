@@ -326,7 +326,8 @@ pub struct State {
     pub phase: TurnPhase,
     pub can_retry: bool,
     pub status: String,
-    pub diagnostics: Vec<String>,
+    pub diagnostics: Vec<DiagnosticEntry>,
+    pub show_diagnostics: bool,
     pub pending_session_get: Option<String>,
     pub draft: TextEdit,
     pub api_key_edit: TextEdit,
@@ -410,6 +411,7 @@ impl Default for State {
             can_retry: false,
             status: "Connecting to runemaxx agent…".into(),
             diagnostics: Vec::new(),
+            show_diagnostics: false,
             pending_session_get: None,
             draft: TextEdit::new(""),
             api_key_edit: TextEdit::new(""),
@@ -466,12 +468,30 @@ pub fn tool_label(name: &str) -> String {
     name.replacen('_', ".", 1)
 }
 
+#[derive(Clone, Debug)]
+pub struct DiagnosticEntry {
+    pub ts: String,
+    pub message: String,
+}
+
+fn now_ts() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let day = secs % 86_400;
+    let h = day / 3_600;
+    let m = (day % 3_600) / 60;
+    let s = day % 60;
+    format!("{h:02}:{m:02}:{s:02} UTC")
+}
+
 pub fn push_diagnostic(state: &mut State, message: impl Into<String>) {
     let message = message.into().trim().to_owned();
     if message.is_empty() {
         return;
     }
-    state.diagnostics.push(message);
+    state.diagnostics.push(DiagnosticEntry { ts: now_ts(), message });
     if state.diagnostics.len() > 200 {
         state.diagnostics.remove(0);
     }
@@ -482,8 +502,15 @@ pub fn clear_diagnostics(state: &mut State) {
     state.status = "Diagnostics cleared".into();
 }
 
+pub fn toggle_diagnostics(state: &mut State) {
+    state.show_diagnostics = !state.show_diagnostics;
+}
+
 pub fn diagnostics_text(state: &State) -> String {
-    state.diagnostics.join("\n")
+    state.diagnostics.iter()
+        .map(|d| format!("[{}] {}", d.ts, d.message))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn upsert_session(sessions: &mut Vec<SessionMeta>, value: &Value) {

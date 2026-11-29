@@ -8,7 +8,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Kit, PaletteSeed, TextArea, T
 use serde_json::Value;
 
 use crate::state::{
-    answer_approval, cancel_delete_project, clear_diagnostics, close_diff, confirm_delete_project,
+    answer_approval, cancel_delete_project, clear_diagnostics, close_diff, confirm_delete_project, toggle_diagnostics,
     copy_process_logs, create_project, cycle_approval_mode, delete_session, diagnostics_text,
     new_session, refresh_process_logs, refresh_processes, remove_mcp_server, remove_process, request_delete_project,
     toggle_process_expanded,
@@ -183,6 +183,18 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .w(64.0),
                 )
                 .child(processes_control)
+                .child({
+                    let diag_count = s.diagnostics.len();
+                    let label = if diag_count > 0 { format!("Diag {diag_count}") } else { "Diag".into() };
+                    let has = diag_count > 0;
+                    Button::new(label)
+                        .control_size(ControlSize::Small)
+                        .variant(if s.show_diagnostics { ButtonVariant::Contrast } else { ButtonVariant::Outline })
+                        .on_press(toggle_diagnostics)
+                        .build(&k)
+                        .key("diagnostics-toggle")
+                        .w(if has { 72.0 } else { 52.0 })
+                })
                 .child(
                     Button::new("Controls")
                         .control_size(ControlSize::Small)
@@ -1364,48 +1376,91 @@ fn approvals(s: &State, k: &Kit) -> El {
 }
 
 fn diagnostics(s: &State, k: &Kit) -> El {
-    if s.diagnostics.is_empty() {
+    if !s.show_diagnostics {
         return el_none();
     }
-    let mut list = col().key("diagnostics-list").w_full().min_w(0.0).gap(4.0).max_h(sc(160.0, k)).scroll(ScrollSpec::default());
     let count = s.diagnostics.len();
-    for (i, msg) in s.diagnostics.iter().rev().take(50).enumerate() {
-        list = list.child(
-            text(msg.clone()).font(k.ty.text_xsmall).color(ink(k))
-                .w_full().min_w(0.0).wrap().selectable(true).key(format!("diag-{i}")),
-        );
+    let mut list = col().key("diagnostics-list").w_full().min_w(0.0).gap(0.0).max_h(sc(180.0, k)).scroll(ScrollSpec::default());
+    if count == 0 {
+        list = list.child(text("No diagnostics yet.").font(k.ty.small).color(dim(k)).px(2.0).py(4.0));
+    } else {
+        for (i, entry) in s.diagnostics.iter().rev().take(100).enumerate() {
+            let copy_text = format!("[{}] {}", entry.ts, entry.message);
+            if i > 0 {
+                list = list.child(el().key(format!("diag-div-{i}")).w_full().h(1.0).fill(k.c.border_base));
+            }
+            list = list.child(
+                row()
+                    .key(format!("diag-{i}"))
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(8.0)
+                    .items_start()
+                    .py(5.0)
+                    .child(text(entry.ts.clone()).font(k.ty.text_xsmall).color(dim(k)).w(sc(72.0, k)).shrink())
+                    .child(
+                        text(entry.message.clone())
+                            .font(k.ty.small)
+                            .color(ink(k))
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .wrap()
+                            .selectable(true),
+                    )
+                    .child(
+                        Button::new("Copy")
+                            .control_size(ControlSize::Small)
+                            .variant(ButtonVariant::Ghost)
+                            .on_press_tx(move |s: &mut State, tx| {
+                                tx.copy(copy_text.clone());
+                                s.status = "Diagnostic copied".into();
+                            })
+                            .build(k)
+                            .key(format!("diag-copy-{i}"))
+                            .w(44.0),
+                    ),
+            );
+        }
     }
-    col()
+    row()
         .key("diagnostics-dock")
-        .pin(None, Some(12.0), Some(12.0), None)
-        .w(420.0)
-        .max_w(420.0)
-        .max_h(sc(220.0, k))
-        .padding(8.0)
-        .gap(6.0)
-        .radius(8.0)
-        .fill(k.c.layer_03)
-        .border(1.0, danger(k))
+        .pin(None, Some(0.0), Some(sc(92.0, k)), Some(0.0))
+        .w_full()
+        .min_w(0.0)
+        .justify_center()
+        .px(20.0)
         .raise()
         .child(
-            row().key("diagnostics-header").w_full().min_w(0.0).gap(8.0).items_center()
-                .child(text("DIAGNOSTICS").font(label(k)).color(danger(k)))
-                .child(process_badge(format!("{count}"), danger(k), k.c.danger.bg, danger(k), k))
-                .child(row().grow(1.0))
+            col()
+                .key("diagnostics")
+                .w_full()
+                .min_w(0.0)
+                .max_w(760.0)
+                .padding(10.0)
+                .gap(6.0)
+                .radius(8.0)
+                .fill(k.c.layer_03)
+                .border(1.0, danger(k))
                 .child(
-                    Button::new("Copy").control_size(ControlSize::Small)
-                        .on_press_tx(|s: &mut State, tx| {
-                            tx.copy(diagnostics_text(s));
-                            s.status = "Diagnostics copied".into();
-                        })
-                        .build(k).key("copy-diagnostics").w(52.0),
+                    row().key("diagnostics-header").w_full().min_w(0.0).gap(8.0).items_center()
+                        .child(text("DIAGNOSTICS").font(label(k)).color(danger(k)))
+                        .child(process_badge(format!("{count}"), danger(k), k.c.danger.bg, danger(k), k))
+                        .child(row().grow(1.0))
+                        .child(
+                            Button::new("Copy all").control_size(ControlSize::Small)
+                                .on_press_tx(|s: &mut State, tx| {
+                                    tx.copy(diagnostics_text(s));
+                                    s.status = "Diagnostics copied".into();
+                                })
+                                .build(k).key("copy-diagnostics").w(68.0),
+                        )
+                        .child(
+                            Button::new("Clear").control_size(ControlSize::Small).variant(ButtonVariant::Ghost)
+                                .on_press(clear_diagnostics).build(k).key("clear-diagnostics").w(52.0),
+                        ),
                 )
-                .child(
-                    Button::new("Clear").control_size(ControlSize::Small).variant(ButtonVariant::Ghost)
-                        .on_press(clear_diagnostics).build(k).key("clear-diagnostics").w(52.0),
-                ),
+                .child(list),
         )
-        .child(list)
 }
 
 fn elapsed(ms: u64) -> String {
