@@ -1,4 +1,4 @@
-import { createWriteStream, existsSync, mkdirSync, rmSync, chmodSync, renameSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, rmSync, chmodSync, renameSync, readdirSync } from 'node:fs';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -86,11 +86,43 @@ async function main() {
 
   console.log('[maxxcode] Extracting...');
   rmSync(installDir, { recursive: true, force: true });
-  extract(archivePath, vendorDir, asset.ext);
+  const extractDir = path.join(tmpDir, 'extract');
+  rmSync(extractDir, { recursive: true, force: true });
+  extract(archivePath, extractDir, asset.ext);
+
+  function findBin(dir, depth = 0) {
+    if (depth > 2) return null;
+    const candidate = path.join(dir, asset.bin);
+    if (existsSync(candidate)) return candidate;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const found = findBin(path.join(dir, entry.name), depth + 1);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  const foundBin = findBin(extractDir);
+  if (!foundBin) {
+    throw new Error(`Expected binary not found after extract: ${asset.bin}`);
+  }
+
+  const foundDir = path.dirname(foundBin);
+  rmSync(installDir, { recursive: true, force: true });
+  mkdirSync(path.dirname(installDir), { recursive: true });
+  // If the binary is inside a directory named Maxx (or the found dir is the bundle), move it into place.
+  if (path.basename(foundDir).toLowerCase() === 'maxx') {
+    renameSync(foundDir, installDir);
+  } else {
+    // Flat archive: move the extracted contents into installDir.
+    mkdirSync(installDir, { recursive: true });
+    for (const entry of readdirSync(foundDir)) {
+      renameSync(path.join(foundDir, entry), path.join(installDir, entry));
+    }
+  }
 
   if (!existsSync(binPath)) {
-    // Some archives may extract differently; try to locate.
-    throw new Error(`Expected binary not found after extract: ${binPath}`);
+    throw new Error(`Expected binary not found after install: ${binPath}`);
   }
 
   if (process.platform !== 'win32') {
