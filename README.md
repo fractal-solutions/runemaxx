@@ -14,14 +14,6 @@ Maxx pairs a Bun/qflow agent core with a fast Rune GPU interface. It can inspect
 
 ## Download
 
-Grab the archive for your platform from **GitHub → Releases**:
-
-| Platform | Archive | Run |
-| --- | --- | --- |
-| Windows x64 | `Maxx-<version>-windows-x64.zip` | `Maxx.exe` |
-| macOS arm64 | `Maxx-<version>-macos-arm64.tar.gz` | `Maxx` |
-| Linux x64 | `Maxx-<version>-linux-x64.tar.gz` | `maxx` |
-
 ### Install via npm
 
 Maxx is published on npm as [`maxxcode`](https://www.npmjs.com/package/maxxcode). The package downloads the matching Maxx GitHub Release binary for your platform during install, then launches the desktop app.
@@ -39,6 +31,16 @@ maxxcode
 ```
 
 Supported npm install platforms: `win32/x64`, `darwin/arm64`, `linux/x64`. This installs the **desktop GUI app** (not a CLI agent); `maxx-agent` is bundled internally. If `postinstall` scripts are disabled, reinstall with scripts enabled or download a release archive manually.
+
+### Release archives
+
+Grab the archive for your platform from **GitHub → Releases**:
+
+| Platform | Archive | Run |
+| --- | --- | --- |
+| Windows x64 | `Maxx-<version>-windows-x64.zip` | `Maxx.exe` |
+| macOS arm64 | `Maxx-<version>-macos-arm64.tar.gz` | `Maxx` |
+| Linux x64 | `Maxx-<version>-linux-x64.tar.gz` | `maxx` |
 
 Each archive contains the Rune app and a compiled `maxx-agent` executable, so Bun and Rust are **not** required. On first run, Maxx copies `.env.example` to `~/.runemaxx/.env` and starts in mock mode. Edit that file to connect a real provider. Provider and UI settings still persist in `~/.runemaxx/settings.json`.
 
