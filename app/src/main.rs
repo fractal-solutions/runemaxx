@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod agent_ui;
 mod bridge;
 mod protocol;
 mod state;
@@ -11,7 +12,7 @@ use rune::{AppSpec, ImageCache, Waker};
 use serde_json::json;
 use state::{
     push_diagnostic, seed_approval, seed_chat, seed_controls, seed_delete, seed_diff,
-    seed_processes, ChatMessage, Role, State, TurnPhase,
+    seed_processes, seed_ui, ChatMessage, Role, State, TurnPhase,
 };
 
 /// One asset for the in-app mark and the window/taskbar icon.
@@ -73,6 +74,7 @@ fn spec() -> AppSpec<State> {
             ("processes", seed_processes as fn(&mut State)),
             ("delete", seed_delete as fn(&mut State)),
             ("diff", seed_diff as fn(&mut State)),
+            ("ui", seed_ui as fn(&mut State)),
         ],
         setup: Some(setup_logo),
         ..AppSpec::new("Maxx · Agentic Studio", (1180.0, 760.0), State::default, view::view)

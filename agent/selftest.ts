@@ -9,6 +9,7 @@ import { sessionTitle } from './titles';
 import { DEFAULT_TIMEOUTS } from './config';
 import { ProcessRegistry } from './processes';
 import { createToolRegistry } from './tools';
+import { MAXXUI_CATALOG_ID, applyUiMessage, parseUiAction, parseUiMessage, surfacesFromDisplay } from './ui';
 
 const root = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
 const tempHome = mkdtempSync(join(tmpdir(), 'runemaxx-selftest-'));
@@ -148,6 +149,7 @@ try {
     'browser_open', 'browser_snapshot', 'browser_click', 'browser_type', 'browser_screenshot',
     'browser_console', 'browser_network', 'browser_assert', 'browser_close', 'verify_change', 'checkpoint',
     'process_start', 'process_list', 'process_logs', 'process_wait', 'process_stop', 'process_restart',
+    'ui_render', 'ui_update', 'ui_delete',
   ];
   const offered = new Set(init.tools.map((tool: any) => tool.name));
   for (const name of expectedTools) {
@@ -175,6 +177,7 @@ try {
   const directApprovals: any[] = [];
   let directApprove = false;
   let directMode: 'ask' | 'auto' | 'locked' = 'auto';
+  const directSurfaces = new Map<string, any>();
   const directRegistry = createToolRegistry({
     config: () => directConfig,
     policy: () => ({ mode: directMode, allowed: new Set<string>() }),
@@ -186,6 +189,13 @@ try {
     processes: new ProcessRegistry(() => {}),
     snapshotSession: () => ({ llmMessages: [], display: [] }),
     restoreSession: () => {},
+    uiMessage: (_sessionId, message) => {
+      applyUiMessage(directSurfaces, parseUiMessage(message));
+    },
+    uiSurface: (_sessionId, surfaceId) => {
+      const surface = directSurfaces.get(surfaceId);
+      return surface ? { surfaceId, title: surface.title, revision: surface.revision } : undefined;
+    },
   });
   const globbed = await directRegistry.execute('repo_glob', { pattern: 'agent/*.ts', limit: 100 });
   if (!globbed.result?.files?.some((file: string) => file === 'agent/tools.ts')) throw new Error('repo_glob missed agent/tools.ts');
@@ -193,6 +203,70 @@ try {
   if (!grepped.result?.count) throw new Error('repo_grep found no matches');
   const many = await directRegistry.execute('repo_read_many', { paths: ['package.json', 'README.md'] });
   if (many.result?.files?.length !== 2) throw new Error('repo_read_many did not read both files');
+
+  const surfaceComponents = [
+    { id: 'root', component: 'Card', child: 'body' },
+    { id: 'body', component: 'Column', children: ['title', 'run'] },
+    { id: 'title', component: 'Text', text: { '@path': '/title' } },
+    { id: 'run', component: 'Button', child: 'run_label', action: { event: { name: 'run_checks', context: { scope: 'all' }, userMessage: 'Run checks' } } },
+    { id: 'run_label', component: 'Text', text: 'Run checks' },
+  ];
+  const rendered = await directRegistry.execute('ui_render', {
+    sessionId: 'selftest', title: 'Verification', components: surfaceComponents, dataModel: { title: 'Checks' },
+  });
+  const surfaceId = rendered.result?.surfaceId;
+  if (!rendered.result?.ok || !surfaceId) throw new Error('ui_render did not create a surface');
+  if (directSurfaces.get(surfaceId)?.revision !== 1) throw new Error('ui_render did not start at revision 1');
+  const updated = await directRegistry.execute('ui_update', {
+    sessionId: 'selftest', surfaceId, dataPath: '/title', value: 'Checks updated',
+  });
+  if (updated.result?.revision !== 2) throw new Error('ui_update did not bump the revision');
+  const liveSurface = directSurfaces.get(surfaceId);
+  if (liveSurface?.data?.title !== 'Checks updated') throw new Error('ui_update did not patch the data model');
+  const action = parseUiAction({
+    version: '1.0',
+    sessionId: 'selftest',
+    action: {
+      name: 'run_checks', surfaceId, sourceComponentId: 'run', revision: 2,
+      context: { scope: 'all' }, userMessage: 'Run checks',
+    },
+  }, directSurfaces);
+  if (action.name !== 'run_checks') throw new Error('ui action did not validate');
+  let staleRejected = false;
+  try {
+    parseUiAction({
+      version: '1.0',
+      action: { name: 'run_checks', surfaceId, sourceComponentId: 'run', revision: 1 },
+    }, directSurfaces);
+  } catch { staleRejected = true; }
+  if (!staleRejected) throw new Error('stale ui action was accepted');
+  const rebuilt = surfacesFromDisplay([{ id: 'm', role: 'assistant', text: 'Verification', ui: liveSurface }]);
+  if (rebuilt.get(surfaceId)?.revision !== 2) throw new Error('surface persistence round-trip failed');
+  let invalidRejected = false;
+  try {
+    parseUiMessage({
+      version: '1.0',
+      createSurface: {
+        surfaceId: 'ui-bad',
+        catalogId: MAXXUI_CATALOG_ID,
+        components: [{ id: 'root', component: 'Card', child: 'missing' }],
+      },
+    });
+  } catch { invalidRejected = true; }
+  if (!invalidRejected) throw new Error('invalid ui component reference was accepted');
+  const scrubbed = parseUiMessage({
+    version: '1.0',
+    createSurface: {
+      surfaceId: 'ui-secret',
+      catalogId: MAXXUI_CATALOG_ID,
+      components: [{ id: 'root', component: 'Text', text: 'token sk-abcdefghijklmnopqrstuvwx' }],
+      dataModel: {},
+    },
+  });
+  if (!JSON.stringify(scrubbed).includes('[redacted]')) throw new Error('surface secrets were not redacted');
+  await directRegistry.execute('ui_delete', { sessionId: 'selftest', surfaceId });
+  if (directSurfaces.has(surfaceId)) throw new Error('ui_delete did not remove the surface');
+
   await expectReject(directRegistry.execute('db_query', { path: 'missing.db', sql: 'DELETE FROM things' }), /read-only/);
 
   directConfig.cwd = tempHome;
@@ -235,6 +309,14 @@ try {
   directMode = 'auto';
 
   const session = await request('session.new');
+  await expectReject(
+    request('ui.action', {
+      version: '1.0',
+      sessionId: session.id,
+      action: { name: 'run_checks', surfaceId: 'ui-missing', sourceComponentId: 'root', revision: 1 },
+    }),
+    /unknown surface/,
+  );
   await request('prompt', { sessionId: session.id, text: 'Inspect package.json and report back.' });
   const end = await waitFor('turn.end');
   if (!end.ok) throw new Error(`turn failed: ${end.error}`);
@@ -245,10 +327,11 @@ try {
   const readToolEnd = events.find(e => e.method === 'tool.end' && e.params.name === 'repo_read_file');
   if (!readToolEnd || readToolEnd.params.error) throw new Error('repo_read_file did not execute');
   if (readToolEnd.params.result?.path !== 'package.json') throw new Error('unexpected read_file result');
-  const expectedTitle = sessionTitle('Inspect package.json and report back.');
-  await waitForWhere('session.updated', params => params.id === session.id && params.title === expectedTitle);
+  const immediateTitle = sessionTitle('Inspect package.json and report back.');
+  await waitForWhere('session.updated', params => params.id === session.id && params.title === immediateTitle);
+  await waitForWhere('session.updated', params => params.id === session.id && params.title !== immediateTitle);
   const titled = await request('session.get', { id: session.id });
-  if (titled.title !== expectedTitle) throw new Error(`session title did not stick to prompt-derived name: ${titled.title}`);
+  if (!titled.title || titled.title === 'New session') throw new Error(`session title was not finalized: ${titled.title}`);
   if (titled.title.length > 28) throw new Error(`session title will not fit: ${titled.title}`);
 
   resetLog();
@@ -344,11 +427,60 @@ try {
     throw new Error('public 0.0.0.0 bind did not open a mandatory approval gate');
   }
 
+  resetLog();
+  const uiSession = await request('session.new');
+  await request('prompt', { sessionId: uiSession.id, text: 'Render a verification dashboard.' });
+  const uiTurn = await waitFor('turn.end');
+  if (!uiTurn.ok) throw new Error(`ui render turn failed: ${uiTurn.error}`);
+  const uiEvent = events.find(event => event.method === 'ui.message');
+  const uiSurfaceId = uiEvent?.params?.createSurface?.surfaceId;
+  if (!uiSurfaceId) throw new Error('ui_render did not emit a createSurface message');
+  const persistedUi = await request('session.get', { id: uiSession.id });
+  const persistedRow = persistedUi.messages.find((message: any) => message.ui?.surfaceId === uiSurfaceId);
+  if (!persistedRow) throw new Error('ui surface was not persisted in session.get');
+  if (persistedRow.ui.revision !== 1) throw new Error('persisted ui surface has the wrong revision');
+  await expectReject(
+    request('ui.action', {
+      version: '1.0',
+      sessionId: uiSession.id,
+      action: { name: 'run_checks', surfaceId: uiSurfaceId, sourceComponentId: 'run', revision: 99 },
+    }),
+    /stale action/,
+  );
+  resetLog();
+  const actionResponse = await request('ui.action', {
+    version: '1.0',
+    sessionId: uiSession.id,
+    action: {
+      name: 'run_checks', surfaceId: uiSurfaceId, sourceComponentId: 'run', revision: 1,
+      context: { scope: 'all' }, userMessage: 'Run checks',
+    },
+  });
+  if (!actionResponse.accepted) throw new Error('ui.action did not start a turn');
+  const actionTurn = await waitFor('turn.end');
+  if (!actionTurn.ok) throw new Error(`ui action turn failed: ${actionTurn.error}`);
+
+  // A surface action may ask for destructive work, but it never bypasses the gate.
+  resetLog();
+  await request('ui.action', {
+    version: '1.0',
+    sessionId: uiSession.id,
+    action: {
+      name: 'run_checks', surfaceId: uiSurfaceId, sourceComponentId: 'run', revision: 1,
+      userMessage: 'Run dangerous rm -rf cleanup.',
+    },
+  });
+  const safetyTurn = await waitFor('turn.end');
+  if (!safetyTurn.ok) throw new Error(`ui safety turn failed: ${safetyTurn.error}`);
+  if (!approvals.some(item => item.params?.tool === 'repo_shell' && item.params.dangerous)) {
+    throw new Error('destructive ui action bypassed the approval gate');
+  }
+
   console.log(
     `PASS: ${expectedTools.length} qflow tools, mock turn (${deltas.length} deltas), retry=ok, ` +
     `approval gate=${approval.params.tool}, dangerous gate=${dangerousApproval.params.tool}, mode=locked, ` +
     `SQLite tools, ZIP export + typed delete, project + MAXX home settable, ` +
-    `process lifecycle + public-bind gate`,
+    `process lifecycle + public-bind gate, MaxxUI render/action`,
   );
 } catch (error) {
   failed = true;

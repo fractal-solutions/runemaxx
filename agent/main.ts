@@ -34,6 +34,15 @@ import { setBrowserTimeout } from './tools/browser';
 import { setWebSearchConfig, setWebTimeout } from './tools/web';
 import { cleanGeneratedTitle, contextTitle, sessionTitle, titlePrompt, type SessionTitleContext } from './titles';
 import { CodingAgentNode, createLLM, nexusActiveServers, nexusSuppressedTools } from './agent';
+import {
+  MAXXUI_CATALOG,
+  actionContextForModel,
+  applyUiMessage,
+  parseUiAction,
+  parseUiMessage,
+  surfacesFromDisplay,
+  type UiSurface,
+} from './ui';
 
 const channel = new Channel(line => process.stdout.write(`${line}\n`));
 let config: AgentConfig = configFromEnv();
@@ -52,6 +61,8 @@ type DisplayMessage = {
   result?: unknown;
   diff?: { path: string; before: string; after: string } | null;
   error?: string;
+  /** A MaxxUI surface rendered beside the transcript text. */
+  ui?: UiSurface;
 };
 
 interface Session {
@@ -70,6 +81,8 @@ interface Session {
   titlePending: boolean;
   /** User messages queued while the agent is running; drained between agent steps. */
   steerQueue: string[];
+  /** Live MaxxUI surfaces, rebuilt from the display transcript on load. */
+  surfaces: Map<string, UiSurface>;
 }
 
 const sessions = new Map<string, Session>();
@@ -78,6 +91,8 @@ interface TurnSnapshot {
   text: string;
   llmStart: number;
   displayStart: number;
+  /** Hidden MaxxUI action context to replay with the same visible request. */
+  context?: string;
 }
 const lastTurns = new Map<string, TurnSnapshot>();
 
@@ -128,19 +143,21 @@ async function loadSessionsFromDisk(): Promise<void> {
         const raw = await fs.readFile(path.join(dir, entry.name), 'utf8');
         const data = JSON.parse(raw);
         if (!data || typeof data.id !== 'string') continue;
+        const display = Array.isArray(data.display) ? data.display : [];
         const session: Session = {
           id: data.id,
           title: typeof data.title === 'string' ? data.title : 'New session',
           createdAt: Number(data.createdAt) || Date.now(),
           updatedAt: Number(data.updatedAt) || Date.now(),
           llmMessages: Array.isArray(data.llmMessages) ? data.llmMessages : [],
-          display: Array.isArray(data.display) ? data.display : [],
+          display,
           running: false,
           approvalMode: ['ask', 'auto', 'locked'].includes(data.approvalMode) ? data.approvalMode : 'ask',
           allowed: new Set(Array.isArray(data.allowed) ? data.allowed.filter((x: unknown) => typeof x === 'string') : []),
           titleToken: Number(data.titleToken) || 0,
           titlePending: Boolean(data.titlePending),
           steerQueue: Array.isArray(data.steerQueue) ? data.steerQueue.filter((x: unknown) => typeof x === 'string') : [],
+          surfaces: surfacesFromDisplay(display),
         };
         sessions.set(session.id, session);
       } catch (error) {
@@ -180,6 +197,19 @@ const toolDeps: ToolDeps = {
       throw error;
     }
   },
+  uiMessage: (sessionId, message) => {
+    const session = sessions.get(sessionId);
+    if (!session) throw new Error(`Unknown session: ${sessionId}`);
+    channel.event('ui.message', message);
+    record(session, 'ui.message', message);
+    session.updatedAt = Date.now();
+    channel.event('session.updated', sessionMeta(session));
+    void saveSession(session);
+  },
+  uiSurface: (sessionId, surfaceId) => {
+    const surface = sessions.get(sessionId)?.surfaces.get(surfaceId);
+    return surface ? { surfaceId: surface.surfaceId, title: surface.title, revision: surface.revision } : undefined;
+  },
   snapshotSession: sessionId => {
     const session = sessions.get(sessionId);
     return {
@@ -217,6 +247,8 @@ function systemPrompt(): string {
     'Browser/UI testing: browser_open, browser_snapshot, browser_click, browser_type, browser_assert, browser_screenshot, browser_console and browser_network drive a local Chrome/Edge over CDP. Use browser_close when finished.',
     'Long-running commands: use process_start for servers/watchers/tunnels. It returns immediately; then use process_list, process_logs, process_wait, process_stop or process_restart. Never use task_run for a command that does not exit.',
     'MCP: tools prefixed mcp_ come from configured MCP servers. Their declared scopes are enforced; mutating calls ask according to the session approval mode. Public binds (0.0.0.0) always ask.',
+    'Interactive UI: use ui_render to show a dashboard, comparison, table, form, or status card when the answer is actionable; use ui_update to refresh it and ui_delete when it is no longer useful. Surfaces are allowlisted JSON data only: no HTML, CSS, JavaScript, images, or functions. Keep prose for simple explanations.',
+    `MaxxUI catalog: ${Object.keys(MAXXUI_CATALOG.components).join(', ')}. Every surface needs one component with id "root". Bind values with {"@path":"/key"}; controls declare {"event":{"name":"action_name","context":{...},"userMessage":"..."}}.`,
     'checkpoint saves or restores a named session snapshot; offer it before risky work.',
     'Destructive commands such as rm -rf, git clean -fdx, force push and unscoped SQL deletes always ask, even in Auto mode.',
   ];
@@ -253,6 +285,7 @@ function newSession(): Session {
     titleToken: 0,
     titlePending: false,
     steerQueue: [],
+    surfaces: new Map(),
   };
   sessions.set(id, session);
   return session;
@@ -313,8 +346,42 @@ function record(session: Session, method: string, params: any): void {
       message.diff = params.diff ?? null;
       message.error = params.error ? String(params.error) : undefined;
     }
+  } else if (method === 'ui.message') {
+    recordUiMessage(session, params);
   }
-  if (session.display.length > 400) session.display.splice(0, session.display.length - 400);
+  if (session.display.length > 400) {
+    session.display.splice(0, session.display.length - 400);
+    const visible = new Set(session.display.map(item => item.ui?.surfaceId).filter((id): id is string => Boolean(id)));
+    for (const id of [...session.surfaces.keys()]) {
+      if (!visible.has(id)) session.surfaces.delete(id);
+    }
+  }
+}
+
+/** Validate a surface message, then keep the transcript and live surface map in sync. */
+function recordUiMessage(session: Session, params: unknown): void {
+  try {
+    const message = parseUiMessage(params);
+    const outcome = applyUiMessage(session.surfaces, message);
+    if (outcome.deleted) {
+      const index = session.display.findIndex(item => item.ui?.surfaceId === outcome.deleted);
+      if (index >= 0) session.display.splice(index, 1);
+      return;
+    }
+    const surface = outcome.surface;
+    if (!surface) return;
+    // The surface header carries the title; keep the transcript row text empty so a
+    // generated dashboard is not immediately followed by a duplicate heading.
+    const existing = session.display.find(item => item.ui?.surfaceId === surface.surfaceId);
+    if (existing) {
+      existing.text = '';
+      existing.ui = surface;
+    } else {
+      session.display.push({ id: crypto.randomUUID(), role: 'assistant', text: '', ui: surface });
+    }
+  } catch (error) {
+    process.stderr.write(`[runemaxx] ignored invalid ui.message: ${errorMessage(error)}\n`);
+  }
 }
 
 async function workspacePayload() {
@@ -374,7 +441,7 @@ async function finalizeSessionTitle(session: Session, context: SessionTitleConte
 }
 
 /** Start or replay a turn. Replay rewinds the session to before the same user message. */
-async function startTurn(session: Session, text: string, replay: boolean) {
+async function startTurn(session: Session, text: string, replay: boolean, modelContext?: string) {
   if (session.running) throw new Error('This session is already running. Stop it first.');
   const clean = text.trim();
   if (!clean) throw new Error('Empty prompt.');
@@ -386,15 +453,17 @@ async function startTurn(session: Session, text: string, replay: boolean) {
     session.display.length = prior.displayStart;
   }
 
-  if (session.title === 'New session' && !replay) {
+  const shouldRefineTitle = session.title === 'New session' && !replay;
+  if (shouldRefineTitle) {
     session.title = sessionTitle(clean);
   }
 
+  const context = modelContext ?? prior?.context;
   const llmStart = session.llmMessages.length;
   const displayStart = session.display.length;
   session.display.push({ id: crypto.randomUUID(), role: 'user', text: clean });
-  session.llmMessages.push({ role: 'user', content: clean });
-  lastTurns.set(session.id, { text: clean, llmStart, displayStart });
+  session.llmMessages.push({ role: 'user', content: context ? `${clean}\n\n${context}` : clean });
+  lastTurns.set(session.id, { text: clean, llmStart, displayStart, context });
   session.updatedAt = Date.now();
   session.running = true;
 
@@ -410,9 +479,13 @@ async function startTurn(session: Session, text: string, replay: boolean) {
   channel.event('turn.start', { sessionId: session.id, replay });
 
   void (async () => {
+    let answerText = '';
+    let turnOk = false;
     try {
       const answer = await new AsyncFlow(node).runAsync({});
-      emit('turn.end', { sessionId: session.id, ok: true, kind: 'ok', text: answer ?? '' });
+      answerText = answer ?? '';
+      turnOk = true;
+      emit('turn.end', { sessionId: session.id, ok: true, kind: 'ok', text: answerText });
     } catch (error) {
       const kind = errorKind(error);
       const message = errorMessage(error);
@@ -433,7 +506,21 @@ async function startTurn(session: Session, text: string, replay: boolean) {
       session.running = false;
       session.controller = undefined;
       channel.event('session.updated', sessionMeta(session));
-    void saveSession(session);
+      void saveSession(session);
+
+      if (turnOk && shouldRefineTitle) {
+        const tools = [...new Set(
+          session.display
+            .slice(displayStart)
+            .filter(m => m.role === 'tool' && typeof m.name === 'string' && m.name)
+            .map(m => m.name as string),
+        )];
+        const token = ++session.titleToken;
+        session.titlePending = true;
+        channel.event('session.updated', sessionMeta(session));
+        void saveSession(session);
+        void finalizeSessionTitle(session, { prompt: clean, answer: answerText, tools }, token);
+      }
     }
   })();
 
@@ -595,6 +682,35 @@ channel
   .on('session.get', params => {
     const session = getSession(String(params.id ?? ''));
     return { ...sessionMeta(session), messages: session.display };
+  })
+  .on('ui.action', async (params: any) => {
+    const requestedId = String(params.sessionId ?? params.action?.sessionId ?? '');
+    let session = requestedId ? sessions.get(requestedId) : undefined;
+    if (!session) {
+      const surfaceId = String(params.action?.surfaceId ?? '');
+      session = [...sessions.values()].find(candidate => candidate.surfaces.has(surfaceId));
+    }
+    if (!session) throw new Error('Unknown UI surface or session.');
+    // Validation binds the action to the live surface revision and source component.
+    const action = parseUiAction(params, session.surfaces);
+    const surface = session.surfaces.get(action.surfaceId);
+    if (!surface) throw new Error(`Unknown UI surface: ${action.surfaceId}`);
+    const userMessage = action.userMessage?.trim() || `Use ${surface.title}: ${action.name.replace(/[_-]/g, ' ')}`;
+    const context = actionContextForModel(action, surface);
+
+    if (session.running) {
+      session.llmMessages.push({ role: 'user', content: context });
+      session.steerQueue.push(userMessage);
+      session.display.push({ id: crypto.randomUUID(), role: 'user', text: userMessage });
+      session.updatedAt = Date.now();
+      channel.event('turn.steer', { sessionId: session.id, text: userMessage });
+      channel.event('session.updated', sessionMeta(session));
+      void saveSession(session);
+      return { ok: true, queued: true, action: action.name, revision: surface.revision };
+    }
+
+    const result = await startTurn(session, userMessage, false, context);
+    return { ...result, action: action.name, revision: surface.revision };
   })
   .on('session.setApproval', params => {
     const session = getSession(String(params.sessionId ?? ''));

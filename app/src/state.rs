@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
 use rune::{FileDialogOptions, Image, ImageCache, TextEdit, Tx};
@@ -94,6 +94,8 @@ pub struct ChatMessage {
     pub result: Option<Value>,
     pub diff: Option<DiffPayload>,
     pub error: Option<String>,
+    /// A MaxxUI surface attached to this transcript row.
+    pub ui: Option<Value>,
 }
 
 impl ChatMessage {
@@ -108,6 +110,7 @@ impl ChatMessage {
             result: None,
             diff: None,
             error: None,
+            ui: None,
         }
     }
 }
@@ -333,6 +336,8 @@ pub struct State {
     pub show_splash: bool,
     pub pending_session_get: Option<String>,
     pub draft: TextEdit,
+    /// In-progress MaxxUI text fields, keyed by surface/revision/component.
+    pub surface_edits: HashMap<String, TextEdit>,
     pub api_key_edit: TextEdit,
     pub key_saving: bool,
     pub new_project_edit: TextEdit,
@@ -422,6 +427,7 @@ impl Default for State {
             show_splash: true,
             pending_session_get: None,
             draft: TextEdit::new(""),
+            surface_edits: HashMap::new(),
             api_key_edit: TextEdit::new(""),
             key_saving: false,
             new_project_edit: TextEdit::new(""),
@@ -699,6 +705,7 @@ fn message_from_value(value: &Value) -> Option<ChatMessage> {
     message.args = value.get("args").cloned().unwrap_or(Value::Null);
     message.result = value.get("result").cloned();
     message.error = value.get("error").and_then(Value::as_str).map(str::to_owned);
+    message.ui = value.get("ui").cloned().filter(|ui| !ui.is_null());
     message.diff = value.get("diff").and_then(Value::as_object).map(|diff| DiffPayload {
         path: text(&Value::Object(diff.clone()), "path"),
         before: text(&Value::Object(diff.clone()), "before"),
@@ -810,6 +817,17 @@ pub fn apply_event(state: &mut State, method: &str, params: &Value) {
                 state.diff = Some(AppDiff::new(&payload));
                 state.status = format!("Changed {}", payload.path);
             }
+        }
+        "ui.message" if relevant_event(state, params) => {
+            // Surfaces are persisted in the agent transcript; pull the canonical display
+            // row so live updates and session reload render the same thing.
+            let session_id = {
+                let from_event = text(params, "sessionId");
+                if from_event.is_empty() { state.selected.clone() } else { from_event }
+            };
+            state.status = "Interactive result updated".into();
+            state.surface_edits.clear();
+            request_session(state, &session_id);
         }
         "turn.end" if relevant_event(state, params) => {
             let session_id = text(params, "sessionId");
@@ -1094,6 +1112,35 @@ fn bridge(state: &mut State) -> Option<Bridge> {
     state.bridge.clone()
 }
 
+/// Send a validated `ui.action` to the agent. The agent either starts a turn or
+/// queues the action as a steer while the current turn is running.
+pub fn send_ui_action(state: &mut State, action: Value) {
+    let session_id = state.selected.clone();
+    if !state.busy {
+        let name = action.get("name").and_then(Value::as_str).unwrap_or("action");
+        let fallback = format!("UI action: {}", name.replace('_', " "));
+        let text = action.get("userMessage").and_then(Value::as_str).map(str::to_owned).unwrap_or(fallback);
+        state.messages.push(ChatMessage {
+            id: format!("ui-action-{}", now()),
+            role: Role::User,
+            text,
+            ..ChatMessage::new(String::new(), Role::User)
+        });
+        state.busy = true;
+        state.phase = TurnPhase::Running;
+        state.can_retry = false;
+        state.status = "UI action sent — agent is responding.".into();
+    } else {
+        state.status = "UI action queued — agent will pick it up between steps.".into();
+    }
+    if let Some(bridge) = bridge(state) {
+        bridge.request(
+            "ui.action",
+            json!({ "version": "1.0", "sessionId": session_id, "action": action }),
+        );
+    }
+}
+
 pub fn send_prompt(state: &mut State, _tx: &mut Tx) {
     let body = state.draft.text.trim().to_owned();
     if body.is_empty() {
@@ -1154,6 +1201,7 @@ pub fn select_session(state: &mut State, id: String) {
     }
     state.selected = id.clone();
     state.messages.clear();
+    state.surface_edits.clear();
     state.diff = None;
     // Retry belongs to one session; never carry it into another.
     state.can_retry = false;
@@ -1169,6 +1217,7 @@ pub fn delete_session(state: &mut State, id: String) {
     if state.selected == id {
         state.selected = state.sessions.first().map(|s| s.id.clone()).unwrap_or_default();
         state.messages.clear();
+        state.surface_edits.clear();
         state.diff = None;
         state.can_retry = false;
         state.phase = TurnPhase::Idle;
@@ -1711,9 +1760,61 @@ pub fn seed_chat(state: &mut State) {
     state.messages = vec![
         ChatMessage { id: "u1".into(), role: Role::User, text: "Add jitter to the retry backoff in src/net/backoff.rs".into(), ..ChatMessage::new("u1".into(), Role::User) },
         ChatMessage { id: "a1".into(), role: Role::Assistant, text: "I’ll read the current backoff implementation first, then patch the delay calculation.\n\nThe change adds a small random component so clients that failed together do not retry in lockstep.".into(), ..ChatMessage::new("a1".into(), Role::Assistant) },
-        ChatMessage { id: "t1".into(), role: Role::Tool, text: String::new(), streaming: false, name: "repo_read_file".into(), args: json!({"path":"src/net/backoff.rs"}), result: Some(json!({"bytes":412})), diff: None, error: None },
+        ChatMessage { id: "t1".into(), role: Role::Tool, text: String::new(), streaming: false, name: "repo_read_file".into(), args: json!({"path":"src/net/backoff.rs"}), result: Some(json!({"bytes":412})), diff: None, error: None, ui: None },
     ];
     state.draft = TextEdit::new("Looks good, run the tests");
+}
+
+/// Snapshot scene for the MaxxUI renderer and interaction path.
+pub fn seed_ui(state: &mut State) {
+    seed_chat(state);
+    state.show_splash = false;
+    state.show_project_picker = false;
+    state.status = "Verification dashboard · MaxxUI".into();
+    state.messages.push(ChatMessage {
+        id: "ui-demo".into(),
+        role: Role::Assistant,
+        text: "I collected the checks that matter for this change.".into(),
+        ui: Some(json!({
+            "surfaceId": "ui-demo",
+            "catalogId": "maxx://catalogs/maxxui/v1/catalog.json",
+            "title": "Verification dashboard",
+            "revision": 3,
+            "components": [
+                { "id": "root", "component": "Card", "child": "body" },
+                { "id": "body", "component": "Column", "children": ["head", "summary", "progress", "checks", "actions"], "gap": 10 },
+                { "id": "head", "component": "Row", "children": ["title", "status"], "align": "center" },
+                { "id": "title", "component": "Text", "text": { "@path": "/title" }, "variant": "title" },
+                { "id": "status", "component": "Badge", "text": { "@path": "/status" }, "tone": "success" },
+                { "id": "summary", "component": "Text", "text": { "@path": "/summary" }, "variant": "muted" },
+                { "id": "progress", "component": "Progress", "label": "Checks passed", "value": { "@path": "/progress" }, "showValue": true },
+                { "id": "checks", "component": "Table", "title": "Checks", "columns": [
+                    { "key": "name", "label": "Check" },
+                    { "key": "result", "label": "Result" },
+                    { "key": "time", "label": "Time" }
+                ], "rows": { "@path": "/checks" }, "empty": "No checks have run yet." },
+                { "id": "actions", "component": "Row", "children": ["rerun", "open"], "gap": 6 },
+                { "id": "rerun", "component": "Button", "child": "rerun_label", "variant": "primary", "action": { "event": { "name": "run_checks", "context": { "scope": "all" }, "userMessage": "Run the project checks again" } } },
+                { "id": "rerun_label", "component": "Text", "text": "Run again" },
+                { "id": "open", "component": "Button", "child": "open_label", "variant": "ghost", "action": { "event": { "name": "open_logs", "context": { "scope": "last" }, "userMessage": "Open the last check log" } } },
+                { "id": "open_label", "component": "Text", "text": "Open log" }
+            ],
+            "data": {
+                "title": "Verification dashboard",
+                "status": "PASS",
+                "summary": "3 of 3 checks passed. One warning remains in the migration path.",
+                "progress": 1.0,
+                "checks": [
+                    { "name": "cargo check", "result": "passed", "time": "42s" },
+                    { "name": "bun run selftest", "result": "passed", "time": "18s" },
+                    { "name": "git diff --check", "result": "passed", "time": "1s" }
+                ]
+            },
+            "createdAt": 0,
+            "updatedAt": 0
+        })),
+        ..ChatMessage::new("ui-demo".into(), Role::Assistant)
+    });
 }
 
 /// Headless scene for the typed project-deletion gate.

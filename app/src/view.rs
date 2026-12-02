@@ -43,19 +43,19 @@ fn title(k: &Kit) -> TextStyle {
 fn kit(dark: bool, scale: f32) -> Kit {
     let (bg, fg, accent, muted, faint) = if dark {
         (
-            hex("#0B0D10").expect("dark bg"),
-            hex("#FFFFFF").expect("dark fg"),
-            hex("#8EC5FF").expect("dark accent"),
-            hex("#D6DAE0").expect("dark muted"),
-            hex("#B8BEC7").expect("dark faint"),
+            hex("#080A0E").expect("dark bg"),
+            hex("#F5F7FA").expect("dark fg"),
+            hex("#93CCFF").expect("dark accent"),
+            hex("#C8CED8").expect("dark muted"),
+            hex("#9AA3AF").expect("dark faint"),
         )
     } else {
         (
-            hex("#FFFFFF").expect("light bg"),
+            hex("#FBFCFE").expect("light bg"),
             hex("#101317").expect("light fg"),
-            hex("#005FCC").expect("light accent"),
+            hex("#0066D6").expect("light accent"),
             hex("#3C4148").expect("light muted"),
-            hex("#4B5159").expect("light faint"),
+            hex("#59606A").expect("light faint"),
         )
     };
     let mut k = Kit::from_palette(PaletteSeed { bg, fg, accent });
@@ -75,12 +75,16 @@ fn kit(dark: bool, scale: f32) -> Kit {
         k.ty.text_xsmall_medium = scale_text_style(k.ty.text_xsmall_medium, scale);
         k.ty.mono = scale_text_style(k.ty.mono, scale);
         k.radius.xs = (k.radius.xs * scale).round();
-        k.radius.sm = (k.radius.sm * scale).round();
-        k.radius.md = (k.radius.md * scale).round();
-        k.radius.lg = (k.radius.lg * scale).round();
+        k.radius.sm = ((k.radius.sm * scale).round() + 1.0).clamp(4.0, 14.0);
+        k.radius.md = ((k.radius.md * scale).round() + 1.0).clamp(6.0, 24.0);
+        k.radius.lg = ((k.radius.lg * scale).round() + 2.0).clamp(10.0, 34.0);
         k.metrics.disclosure_header_height = Some((k.metrics.disclosure_header_height.unwrap_or(32.0) * scale).round());
         k.metrics.text_area_min_height = Some((k.metrics.text_area_min_height.unwrap_or(80.0) * scale).round());
         k.metrics.divider_thickness = Some((k.metrics.divider_thickness.unwrap_or(1.0) * scale).max(1.0));
+    } else {
+        k.radius.sm = (k.radius.sm + 1.0).clamp(4.0, 14.0);
+        k.radius.md = (k.radius.md + 1.0).clamp(6.0, 24.0);
+        k.radius.lg = (k.radius.lg + 2.0).clamp(10.0, 34.0);
     }
     k
 }
@@ -96,8 +100,8 @@ fn markdown_style(k: &Kit) -> MarkdownStyle {
     let s = k.ty.ui.size / 13.0;
     MarkdownStyle::from_kit(k)
         .inline_code_text(accent(k))
-        .body_font(TextStyle { size: (15.0 * s).round(), line_height: (23.0 * s).round(), ..k.ty.body })
-        .code_block_font(TextStyle { size: (13.0 * s).round(), line_height: (20.0 * s).round(), ..k.ty.mono })
+        .body_font(TextStyle { size: (15.0 * s).round(), line_height: (24.0 * s).round(), ..k.ty.body })
+        .code_block_font(TextStyle { size: (13.0 * s).round(), line_height: (21.0 * s).round(), ..k.ty.mono })
 }
 
 fn el_none() -> El { col().h(0.0) }
@@ -291,10 +295,11 @@ fn status_text(s: &State) -> String {
 }
 
 fn status_pill(s: &State, k: &Kit) -> El {
-    let tone = match s.phase {
-        TurnPhase::Failed => danger(k),
-        TurnPhase::Idle => success(k),
-        _ => accent(k),
+    let (tone, bg) = match s.phase {
+        TurnPhase::Failed => (danger(k), k.c.danger.bg),
+        TurnPhase::Idle => (success(k), k.c.success.bg),
+        TurnPhase::Waiting => (accent(k), k.c.info.bg),
+        TurnPhase::Running | TurnPhase::Retrying => (accent(k), k.c.layer_01),
     };
     row()
         .key("status-pill")
@@ -303,8 +308,8 @@ fn status_pill(s: &State, k: &Kit) -> El {
         .px(10.0)
         .gap(8.0)
         .items_center()
-        .fill(k.c.layer_01)
-        .border(1.0, k.c.border_base)
+        .fill(bg)
+        .border(1.0, tone)
         .radius(8.0)
         .child(el().size(7.0, 7.0).radius(4.0).fill(tone))
         .child(
@@ -426,7 +431,6 @@ fn sidebar(s: &State, k: &Kit) -> El {
 fn session_row(session: &SessionMeta, selected: bool, k: &Kit) -> El {
     let id = session.id.clone();
     let close_id = session.id.clone();
-    let mode = session.approval_mode;
     let dot = if session.running {
         accent(k)
     } else if selected {
@@ -446,16 +450,16 @@ fn session_row(session: &SessionMeta, selected: bool, k: &Kit) -> El {
         .border(1.0, if selected { accent(k) } else { k.c.border_base })
         .radius(8.0)
         .on_press(move |s: &mut State| select_session(s, id.clone()))
+        .child(if selected || session.running {
+            el().w(2.0).h(22.0).radius(1.0).fill(if session.running { accent(k) } else { k.c.border_strong })
+        } else {
+            el_none()
+        })
         .child(el().size(8.0, 8.0).radius(4.0).fill(dot))
         .child(
-            col().grow(1.0).min_w(0.0).shrink().gap(3.0)
-                .child(text(session.title.clone()).font(k.ty.small_medium).color(ink(k)).truncate_middle())
-                .child(
-                    text(if session.running { "running now".into() } else { session.preview.clone() })
-                        .font(k.ty.small).color(soft(k)).truncate_middle(),
-                ),
+            col().grow(1.0).min_w(0.0).shrink()
+                .child(text(session.title.clone()).font(k.ty.small_medium).color(ink(k)).truncate_middle()),
         )
-        .child(text(mode.label()).font(label(k)).color(if mode == ApprovalMode::Locked { danger(k) } else { soft(k) }))
         .child(
             Button::new("×")
                 .control_size(ControlSize::Small)
@@ -1174,8 +1178,17 @@ fn transcript(s: &State, k: &Kit) -> El {
         .gap(14.0);
 
     if s.messages.is_empty() {
+        let chip = |caption: &'static str| {
+            row().padding(3.0).px(8.0).radius(6.0).fill(k.c.layer_01)
+                .border(1.0, k.c.border_base)
+                .child(text(caption.to_string()).font(label(k)).color(soft(k)))
+        };
         inner = inner.child(
-            col().key("empty").w_full().min_w(0.0).padding(36.0).gap(10.0)
+            col().key("empty").w_full().min_w(0.0).padding(28.0).gap(10.0)
+                .radius(12.0)
+                .fill(k.c.layer_02)
+                .border(1.0, k.c.border_base)
+                .child(el().w(30.0).h(3.0).radius(2.0).fill(accent(k)))
                 .child(if let Some(logo) = &s.logo {
                     el().size(64.0, 64.0).radius(12.0).pixels_fit(logo.pixels(), SurfaceFit::Fit)
                 } else {
@@ -1184,13 +1197,20 @@ fn transcript(s: &State, k: &Kit) -> El {
                 })
                 .child(text("Maxx is ready.").font(title(k)).color(ink(k)))
                 .child(text("I can read, search, and edit code in your project; run shell commands and manage long-running processes; search the web and fetch pages; work with databases, spreadsheets, and PDFs; and use browser, checkpoint, and configured MCP/Nexus tools when available.").font(k.ty.body).color(soft(k)).w_full().max_w(720.0).wrap())
+                .child(
+                    row().w_full().max_w(720.0).gap(6.0).flex_wrap()
+                        .child(chip("Code & shell"))
+                        .child(chip("Web search"))
+                        .child(chip("DB · PDF · browser"))
+                        .child(chip("MCP / Nexus")),
+                )
                 .child(text("Pick a project, choose an approval mode, then ask me to inspect, build, debug, or verify something.").font(k.ty.small).color(dim(k)).w_full().max_w(720.0).wrap()),
         );
     }
     let mut prev_role: Option<Role> = None;
     for (index, message) in s.messages.iter().enumerate() {
         let expanded = s.expanded_tools.contains(&message.id);
-        inner = inner.child(message_view(message, index, prev_role, expanded, k));
+        inner = inner.child(message_view(s, message, index, prev_role, expanded, k));
         prev_role = Some(message.role);
     }
 
@@ -1203,7 +1223,13 @@ fn transcript(s: &State, k: &Kit) -> El {
         .child(row().key("transcript-column").w_full().justify_center().child(inner))
 }
 
-fn message_view(message: &ChatMessage, index: usize, prev: Option<Role>, expanded: bool, k: &Kit) -> El {
+fn surface_view(s: &State, message: &ChatMessage, k: &Kit) -> El {
+    message.ui.as_ref()
+        .map(|surface| crate::agent_ui::render(surface, s, k))
+        .unwrap_or_else(el_none)
+}
+
+fn message_view(s: &State, message: &ChatMessage, index: usize, prev: Option<Role>, expanded: bool, k: &Kit) -> El {
     let key = format!("msg-{index}");
     let grouped_agent = matches!(prev, Some(Role::Assistant | Role::Tool));
     match message.role {
@@ -1222,7 +1248,8 @@ fn message_view(message: &ChatMessage, index: usize, prev: Option<Role>, expande
         Role::Assistant => {
             let content = col().grow(1.0).min_w(0.0).shrink().gap(4.0)
                 .child(Markdown::new(message.text.clone()).streaming(message.streaming).style(markdown_style(k)).build(k))
-                .child(if message.streaming { text("▍").font(k.ty.body).color(accent(k)) } else { el_none() });
+                .child(if message.streaming { text("▍").font(k.ty.body).color(accent(k)) } else { el_none() })
+                .child(surface_view(s, message, k));
             if grouped_agent {
                 row()
                     .key(key)
@@ -1246,7 +1273,8 @@ fn message_view(message: &ChatMessage, index: usize, prev: Option<Role>, expande
                         col().grow(1.0).min_w(0.0).shrink().gap(4.0)
                             .child(text("MAXX").font(label(k)).color(dim(k)))
                             .child(Markdown::new(message.text.clone()).streaming(message.streaming).style(markdown_style(k)).build(k))
-                            .child(if message.streaming { text("▍").font(k.ty.body).color(accent(k)) } else { el_none() }),
+                            .child(if message.streaming { text("▍").font(k.ty.body).color(accent(k)) } else { el_none() })
+                            .child(surface_view(s, message, k)),
                     )
             }
         }
@@ -1255,6 +1283,7 @@ fn message_view(message: &ChatMessage, index: usize, prev: Option<Role>, expande
             let tone = if failed { danger(k) } else { success(k) };
             let toggle_id = message.id.clone();
             let chevron = if expanded { "▾" } else { "▸" };
+            let detail_hint = if expanded { "Hide details" } else { "Show details" };
             let mut card = col()
                 .key(key)
                 .w_full()
@@ -1263,15 +1292,20 @@ fn message_view(message: &ChatMessage, index: usize, prev: Option<Role>, expande
                 .padding(11.0)
                 .radius(8.0)
                 .fill(k.c.layer_02)
-                .border(1.0, k.c.border_base)
+                .border(1.0, if expanded { k.c.border_strong } else { k.c.border_base })
                 .child(
                     row().w_full().min_w(0.0).gap(8.0).items_center()
+                        .padding(4.0)
+                        .radius(6.0)
+                        .fill(k.c.layer_01)
+                        .border(1.0, k.c.border_base)
                         .on_press(move |s: &mut State| toggle_tool_expanded(s, toggle_id.clone()))
-                        .child(text(chevron).font(k.ty.small_medium).color(dim(k)).w(12.0))
+                        .child(text(chevron).font(k.ty.body).color(accent(k)).w(14.0))
                         .child(el().size(6.0, 6.0).radius(3.0).fill(tone))
                         .child(text("TOOL").font(label(k)).color(dim(k)))
                         .child(text(tool_label(&message.name)).font(k.ty.small_medium).color(ink(k)).truncate_middle().shrink())
                         .child(row().grow(1.0))
+                        .child(text(detail_hint).font(label(k)).color(dim(k)))
                         .child(text(if failed { "FAILED" } else { "OK" }).font(label(k)).color(tone)),
                 )
                 .child(
@@ -1294,23 +1328,23 @@ fn message_view(message: &ChatMessage, index: usize, prev: Option<Role>, expande
             }
 
             if expanded {
-                let args_pretty = serde_json::to_string_pretty(&message.args).unwrap_or_else(|_| message.args.to_string());
+                let args_pretty = readable_json(&message.args);
                 card = card.child(
                     col().w_full().min_w(0.0).gap(4.0)
                         .child(text("ARGS").font(label(k)).color(dim(k)))
                         .child(
                             text(args_pretty).font(k.ty.mono).color(soft(k))
-                                .w_full().min_w(0.0).wrap().max_lines(24).selectable(true),
+                                .w_full().min_w(0.0).wrap().max_lines(40).selectable(true),
                         ),
                 );
                 if let Some(result) = &message.result {
-                    let result_pretty = serde_json::to_string_pretty(result).unwrap_or_else(|_| result.to_string());
+                    let result_pretty = readable_json(result);
                     card = card.child(
                         col().w_full().min_w(0.0).gap(4.0)
                             .child(text("RESULT").font(label(k)).color(dim(k)))
                             .child(
                                 text(result_pretty).font(k.ty.mono).color(ink(k))
-                                    .w_full().min_w(0.0).wrap().max_lines(30).selectable(true),
+                                    .w_full().min_w(0.0).wrap().max_lines(60).selectable(true),
                             ),
                     );
                 }
@@ -1339,6 +1373,102 @@ fn message_view(message: &ChatMessage, index: usize, prev: Option<Role>, expande
             card
         }
     }
+}
+
+fn readable_json(value: &Value) -> String {
+    fn write_value(value: &Value, indent: usize, out: &mut String) {
+        let pad = "  ".repeat(indent);
+        match value {
+            Value::Null => out.push_str("null"),
+            Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+            Value::Number(n) => out.push_str(&n.to_string()),
+            Value::String(s) => {
+                if s.contains('\n') {
+                    out.push_str("|\n");
+                    let block_pad = "  ".repeat(indent + 1);
+                    for line in s.lines() {
+                        out.push_str(&block_pad);
+                        out.push_str(line);
+                        out.push('\n');
+                    }
+                    if out.ends_with('\n') {
+                        out.pop();
+                    }
+                } else {
+                    out.push_str(s);
+                }
+            }
+            Value::Array(items) => {
+                if items.is_empty() {
+                    out.push_str("[]");
+                    return;
+                }
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 { out.push('\n'); }
+                    out.push_str(&pad);
+                    out.push_str("- ");
+                    match item {
+                        Value::Object(_) | Value::Array(_) => {
+                            out.push('\n');
+                            write_value(item, indent + 1, out);
+                        }
+                        Value::String(s) if s.contains('\n') => {
+                            out.push_str("|\n");
+                            let block_pad = "  ".repeat(indent + 2);
+                            for line in s.lines() {
+                                out.push_str(&block_pad);
+                                out.push_str(line);
+                                out.push('\n');
+                            }
+                            if out.ends_with('\n') { out.pop(); }
+                        }
+                        _ => write_value(item, 0, out),
+                    }
+                }
+            }
+            Value::Object(map) => {
+                if map.is_empty() {
+                    out.push_str("{}");
+                    return;
+                }
+                for (i, (k, v)) in map.iter().enumerate() {
+                    if i > 0 { out.push('\n'); }
+                    out.push_str(&pad);
+                    out.push_str(k);
+                    out.push(':');
+                    match v {
+                        Value::Object(_) | Value::Array(_) => {
+                            out.push('\n');
+                            write_value(v, indent + 1, out);
+                        }
+                        Value::String(s) if s.contains('\n') => {
+                            out.push_str(" |\n");
+                            let block_pad = "  ".repeat(indent + 1);
+                            for line in s.lines() {
+                                out.push_str(&block_pad);
+                                out.push_str(line);
+                                out.push('\n');
+                            }
+                            if out.ends_with('\n') { out.pop(); }
+                        }
+                        _ => {
+                            out.push(' ');
+                            write_value(v, 0, out);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut out = String::new();
+    write_value(value, 0, &mut out);
+    if out.len() > 24_000 {
+        let mut end = 24_000;
+        while end > 0 && !out.is_char_boundary(end) { end -= 1; }
+        out.truncate(end);
+        out.push_str("\n… [truncated]");
+    }
+    out
 }
 
 fn field(value: &Value, key: &str) -> String {
@@ -1910,6 +2040,7 @@ fn turn_banner(s: &State, k: &Kit) -> El {
     };
 
     let headline = row().w_full().min_w(0.0).gap(9.0).items_center()
+        .child(el().w(3.0).h(14.0).radius(2.0).fill(tone))
         .child(text(s.phase.label()).font(label(k)).color(tone))
         .child(
             text(s.status.clone()).font(k.ty.small_medium).color(ink(k))
@@ -1958,11 +2089,14 @@ fn composer(s: &State, k: &Kit) -> El {
         .child(
             col().key("composer-box").w_full().min_w(0.0).max_w(900.0).padding(11.0).gap(8.0)
                 .radius(10.0)
-                .fill(k.c.layer_02)
-                .border(1.0, k.c.border_base)
+                .fill(if s.busy { k.c.layer_03 } else { k.c.layer_02 })
+                .border(1.0, if s.busy { accent(k) } else { k.c.border_strong })
+                .child(
+                    el().w(30.0).h(3.0).radius(2.0).fill(accent(k)),
+                )
                 .child(
                     TextArea::new(&s.draft)
-                        .label("Message")
+                        .label("MESSAGE MAXX")
                         .placeholder("Tell runemaxx what to build…")
                         .plain()
                         .width(None)

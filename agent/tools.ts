@@ -14,6 +14,7 @@ import { pdfTools } from './tools/pdf';
 import { processTools } from './tools/processes';
 import { repoTools } from './tools/repo';
 import { spreadsheetTools } from './tools/spreadsheet';
+import { uiTools } from './tools/ui';
 import { webTools } from './tools/web';
 import { toolContext, type ToolDeps } from './tool_support';
 
@@ -32,6 +33,7 @@ export function createToolRegistry(deps: ToolDeps): ToolRegistry {
     ...browserTools(context),
     ...extraTools(context),
     ...processTools(context),
+    ...uiTools(context),
   ];
 
   return new ToolRegistry({

@@ -32,9 +32,14 @@ function fitTitle(text: string): string {
 export function sessionTitle(input: string): string {
   let text = input
     .replace(/[\r\n]+/g, ' ')
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
+    .replace(/\[([^\]]*)\]\([^)]+\)/g, '$1')
+    .replace(/<[^>]+>/g, ' ')
     .replace(/\s+/g, ' ')
     .replace(/^[>\-*#\d.\s]+/, '')
-    .replace(/[`*_~]/g, '')
+    .replace(/[`*_~#]/g, '')
+    .replace(/[()[\]{}]/g, ' ')
+    .replace(/\s+/g, ' ')
     .trim();
 
   text = text.replace(LEADING_FILLER, '');
@@ -54,6 +59,11 @@ export function cleanGeneratedTitle(value: string): string {
   text = text.trim();
   text = text.replace(/^["'“‘`]+|["'”’`]+$/g, '');
   text = text.replace(/^(?:title|session title|session name)\s*[:：-]\s*/i, '');
+  text = text.replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1');
+  text = text.replace(/\[([^\]]*)\]\([^)]+\)/g, '$1');
+  text = text.replace(/<[^>]+>/g, ' ');
+  text = text.replace(/[`*_~]/g, '');
+  text = text.replace(/[()[\]{}]/g, ' ');
   text = text.replace(/^[;:>\-*#\d.\s]+/, '');
   text = text.replace(/^(?:a|an|the)\s+/i, '');
   text = text.replace(/[.!?;:,—–-]+$/, '');

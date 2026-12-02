@@ -74,6 +74,30 @@ class MockAdapter {
         usage: { prompt_tokens: 90, completion_tokens: 25 },
       };
     }
+    if (/dashboard|surface|ui_render/i.test(userText)) {
+      return {
+        text: 'I’ll render a small verification surface.',
+        toolCalls: [{
+          id: 'mock-ui',
+          type: 'function',
+          function: {
+            name: 'ui_render',
+            arguments: JSON.stringify({
+              title: 'Verification',
+              components: [
+                { id: 'root', component: 'Card', child: 'body' },
+                { id: 'body', component: 'Column', children: ['title', 'run'] },
+                { id: 'title', component: 'Text', text: { '@path': '/title' } },
+                { id: 'run', component: 'Button', child: 'run_label', action: { event: { name: 'run_checks', context: { scope: 'all' }, userMessage: 'Run checks' } } },
+                { id: 'run_label', component: 'Text', text: 'Run checks' },
+              ],
+              dataModel: { title: 'Verification' },
+            }),
+          },
+        }],
+        usage: { prompt_tokens: 95, completion_tokens: 25 },
+      };
+    }
     return {
       text: 'I’ll inspect the workspace first.',
       toolCalls: [{

@@ -43,6 +43,10 @@ export interface ToolDeps {
   restoreSession?: (sessionId: string, payload: SessionSnapshot) => void;
   /** Owns dev servers/watchers across turns. Required by the process tools. */
   processes: ProcessRegistry;
+  /** Emit and record a validated MaxxUI message for a session. */
+  uiMessage?: (sessionId: string, message: Record<string, unknown>) => void;
+  /** Current surface revision/title, used by ui_update/ui_delete results. */
+  uiSurface?: (sessionId: string, surfaceId: string) => { surfaceId: string; title: string; revision: number } | undefined;
 }
 
 export interface ApprovalOptions {

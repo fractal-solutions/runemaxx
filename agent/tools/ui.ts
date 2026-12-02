@@ -1,0 +1,170 @@
+/** MaxxUI surface tools: render, update and delete inline agent-generated UI. */
+import { ToolSpec } from '@fractal-solutions/qflow/tool-spec';
+import { errorMessage } from '../protocol';
+import type { ToolContext } from '../tool_support';
+import { MAXXUI_CATALOG_ID, MAXXUI_VERSION, UiValidationError, parseUiMessage } from '../ui';
+
+const COMPONENT_HINT = 'Card, Column, Row, Divider, Text, Badge, Stat, KeyValue, Table, Progress, Callout, Button, TextField, Checkbox, Select, Slider';
+
+function invalid(error: unknown): Error {
+  if (error instanceof UiValidationError) {
+    return new Error(`Invalid MaxxUI payload: ${error.message}`);
+  }
+  return new Error(errorMessage(error));
+}
+
+function requireRuntime(context: ToolContext): void {
+  if (!context.uiMessage) throw new Error('MaxxUI is not available in this runtime.');
+}
+
+function sessionIdOf(args: any): string {
+  return String(args.sessionId ?? '');
+}
+
+function surfaceExists(context: ToolContext, sessionId: string, surfaceId: string): { surfaceId: string; title: string; revision: number } | undefined {
+  return context.uiSurface?.(sessionId, surfaceId);
+}
+
+export function uiTools(context: ToolContext): ToolSpec[] {
+  return [
+    new ToolSpec({
+      name: 'ui_render',
+      description: `Render an inline, interactive MaxxUI surface (dashboard, table, form or status card) in the transcript. Components: ${COMPONENT_HINT}. Use one root component with id "root". Bind values with {"@path":"/key"} into dataModel. Buttons and inputs use {"event":{"name":"action_name","context":{...},"userMessage":"..."}}. No HTML, CSS, JavaScript, images, or functions.`,
+      parameters: {
+        type: 'object',
+        properties: {
+          surfaceId: { type: 'string', description: 'Optional stable id. Generated when omitted.' },
+          title: { type: 'string', description: 'Short surface title shown above the result.' },
+          components: { type: 'array', items: { type: 'object' }, description: 'Flat component list with ids and references.' },
+          dataModel: { type: 'object', description: 'JSON data addressed by @path bindings.' },
+        },
+        required: ['components'],
+      },
+      capabilities: ['write'],
+      permissions: ['internal'],
+      sideEffect: 'write',
+      timeoutMs: 15_000,
+      execute: async (args: any) => {
+        requireRuntime(context);
+        const sessionId = sessionIdOf(args);
+        const surfaceId = String(args.surfaceId ?? `ui-${crypto.randomUUID().slice(0, 8)}`);
+        if (surfaceExists(context, sessionId, surfaceId)) {
+          throw new Error(`Surface ${surfaceId} already exists. Use ui_update instead.`);
+        }
+        const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : 'Interactive result';
+        const message = {
+          version: MAXXUI_VERSION,
+          createSurface: {
+            surfaceId,
+            catalogId: MAXXUI_CATALOG_ID,
+            title,
+            components: args.components,
+            dataModel: args.dataModel ?? args.data ?? {},
+          },
+        };
+        try {
+          parseUiMessage(message);
+        } catch (error) {
+          throw invalid(error);
+        }
+        context.uiMessage!(sessionId, message as unknown as Record<string, unknown>);
+        const surface = surfaceExists(context, sessionId, surfaceId);
+        return {
+          ok: true,
+          surfaceId,
+          revision: surface?.revision ?? 1,
+          title: surface?.title ?? title,
+        };
+      },
+    }),
+
+    new ToolSpec({
+      name: 'ui_update',
+      description: 'Update a live MaxxUI surface. Pass components to replace the component tree, dataModel to replace the data, or dataPath + value to patch one JSON pointer. Use after a tool run changes what a dashboard shows.',
+      parameters: {
+        type: 'object',
+        properties: {
+          surfaceId: { type: 'string', description: 'Surface to update.' },
+          components: { type: 'array', items: { type: 'object' }, description: 'Replacement component list.' },
+          dataModel: { type: 'object', description: 'Replacement data model.' },
+          dataPath: { type: 'string', description: 'JSON pointer such as /checks/0/status.' },
+          value: { description: 'Value to set at dataPath.' },
+        },
+        required: ['surfaceId'],
+      },
+      capabilities: ['write'],
+      permissions: ['internal'],
+      sideEffect: 'write',
+      timeoutMs: 15_000,
+      execute: async (args: any) => {
+        requireRuntime(context);
+        const sessionId = sessionIdOf(args);
+        const surfaceId = String(args.surfaceId ?? '');
+        if (!surfaceExists(context, sessionId, surfaceId)) {
+          throw new Error(`Unknown surface: ${surfaceId}`);
+        }
+        const messages: Record<string, unknown>[] = [];
+        if (args.components !== undefined) {
+          messages.push({ version: MAXXUI_VERSION, updateComponents: { surfaceId, components: args.components } });
+        }
+        if (args.dataModel !== undefined) {
+          messages.push({ version: MAXXUI_VERSION, updateDataModel: { surfaceId, data: args.dataModel } });
+        }
+        if (args.dataPath !== undefined) {
+          if (!Object.prototype.hasOwnProperty.call(args, 'value')) {
+            throw new Error('ui_update needs a value alongside dataPath.');
+          }
+          messages.push({ version: MAXXUI_VERSION, updateDataModel: { surfaceId, path: args.dataPath, value: args.value } });
+        }
+        if (!messages.length) {
+          throw new Error('ui_update needs components, dataModel, or dataPath + value.');
+        }
+        try {
+          for (const message of messages) parseUiMessage(message);
+        } catch (error) {
+          throw invalid(error);
+        }
+        for (const message of messages) context.uiMessage!(sessionId, message);
+        const surface = surfaceExists(context, sessionId, surfaceId);
+        return {
+          ok: true,
+          surfaceId,
+          revision: surface?.revision ?? 0,
+          updated: messages.length,
+        };
+      },
+    }),
+
+    new ToolSpec({
+      name: 'ui_delete',
+      description: 'Remove a MaxxUI surface from the transcript when it is no longer useful.',
+      parameters: {
+        type: 'object',
+        properties: {
+          surfaceId: { type: 'string', description: 'Surface to remove.' },
+        },
+        required: ['surfaceId'],
+      },
+      capabilities: ['write'],
+      permissions: ['internal'],
+      sideEffect: 'write',
+      timeoutMs: 15_000,
+      execute: async (args: any) => {
+        requireRuntime(context);
+        const sessionId = sessionIdOf(args);
+        const surfaceId = String(args.surfaceId ?? '');
+        if (!surfaceExists(context, sessionId, surfaceId)) {
+          throw new Error(`Unknown surface: ${surfaceId}`);
+        }
+        const message = { version: MAXXUI_VERSION, deleteSurface: { surfaceId } };
+        try {
+          parseUiMessage(message);
+        } catch (error) {
+          throw invalid(error);
+        }
+        context.uiMessage!(sessionId, message);
+        return { ok: true, surfaceId, deleted: true };
+      },
+    }),
+  ];
+}
