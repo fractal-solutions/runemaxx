@@ -19,7 +19,7 @@ Maxx pairs a Bun/qflow agent core with a fast Rune GPU interface. It can inspect
 Maxx is published on npm as [`maxxcode`](https://www.npmjs.com/package/maxxcode). The package downloads the matching Maxx GitHub Release binary for your platform during install, then launches the desktop app.
 
 ```bash
-npm install -g maxxcode --allow-scripts=maxxcode
+npm install -g --allow-scripts=maxxcode maxxcode
 ```
 
 Run it with:
