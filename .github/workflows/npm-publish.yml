@@ -30,14 +30,21 @@ jobs:
           node-version: '22'
           registry-url: 'https://registry.npmjs.org'
 
-      - name: Verify package version matches tag
+      - name: Verify package version and release tag
         shell: bash
         run: |
           TAG="${{ github.event.release.tag_name || inputs.tag }}"
           VERSION="${TAG#v}"
           PKG_VERSION=$(node -p "require('./package.json').version")
-          if [ "$PKG_VERSION" != "$VERSION" ]; then
-            echo "npm/package.json version ($PKG_VERSION) does not match tag ($VERSION)" >&2
+          RELEASE_TAG=$(node -p "require('./package.json').releaseTag || ''")
+          if [ -n "$RELEASE_TAG" ]; then
+            if [ "$RELEASE_TAG" != "$TAG" ]; then
+              echo "npm/package.json releaseTag ($RELEASE_TAG) does not match tag ($TAG)" >&2
+              exit 1
+            fi
+            echo "Publishing npm $PKG_VERSION for app release $TAG."
+          elif [ "$PKG_VERSION" != "$VERSION" ]; then
+            echo "npm/package.json version ($PKG_VERSION) does not match tag ($VERSION) and no releaseTag is set" >&2
             exit 1
           fi
 
