@@ -5,7 +5,7 @@
   "description": "Install and launch the Maxx desktop coding agent from GitHub Releases.",
   "type": "module",
   "bin": {
-    "maxxcode": "./bin/maxxcode.js"
+    "maxxcode": "bin/maxxcode.js"
   },
   "scripts": {
     "postinstall": "node ./lib/install.js"
