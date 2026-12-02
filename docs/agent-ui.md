@@ -19,7 +19,7 @@ The core pieces are:
 - **Data model**: JSON state addressed with JSON Pointers. Components bind to values with `{"@path": "/..."}`.
 - **Catalog**: the allowlisted component and function schema shared by agent and renderer. No HTML, CSS, or executable code crosses the wire.
 - **Messages**: `createSurface`, `updateComponents`, `updateDataModel`, `deleteSurface`; v1.0 also adds renderer/agent function calls.
-- **Actions**: a clicked button can send an `action` event back to the agent, or invoke a catalog function locally.
+- **Actions**: a clicked button can send an `action` event back to the agent; Tabs with `child` panels switch locally without a round-trip.
 - **Progressive rendering**: the client can render as components arrive and fill in bindings later.
 
 The useful lesson for Maxx is the shape: **agent emits data, renderer owns pixels and behavior**.
@@ -139,7 +139,7 @@ ChatMessage {
 }
 ```
 
-The agent records `ui.message` events in `Session.display`, so `session.get` replays surfaces exactly as the user last saw them. A UI action is recorded as a user-visible action turn (or a steer entry if a turn is already running) and never re-fires during replay.
+The agent records `ui.message` events in `Session.display`, so `session.get` replays surfaces exactly as the user last saw them. `updateComponents` and `updateDataModel` are applied to the visible surface in place, so the transcript does not reload or jump to the bottom while a dashboard is open. A UI action is recorded as a user-visible action turn (or a steer entry if a turn is already running) and never re-fires during replay. Tabs panels switch locally and do not send an action unless the item has no panel and the Tabs component declares one.
 
 The renderer keeps a per-session surface map keyed by `surfaceId`; updates mutate the map and bump the revision.
 
@@ -166,7 +166,7 @@ Mapping for v0:
 | `Progress` | `rune_kit::Progress` |
 | `Callout` | tinted card with info/warn/error tone |
 | `Chart` | native `canvas(Shape)` line, area, bar, column, donut/pie, sparkline |
-| `Tabs` | choice row of buttons; sends `ui.action` |
+| `Tabs` | choice row; switches to the selected item's `child` panel locally, or sends `ui.action` when no panel exists |
 | `Button` | `rune_kit::Button`; sends `ui.action` |
 | `TextField` | `TextInput` / `TextArea` with local edit state |
 | `Checkbox` | `rune_kit::Checkbox` |
@@ -209,8 +209,9 @@ Action handling in `agent/main.ts`:
 1. Validate the action against the live surface and revision.
 2. If the session is running, queue the action as a steer item with structured context.
 3. If idle, start a new turn with a visible user line (`action.userMessage` or a generated summary) and inject the structured action context into the model messages.
-4. Let the agent decide whether to call a tool, update the surface, or answer.
-5. Never let a surface action bypass approval.
+4. The action context tells the model to call `ui_update` before replying when the surface changes. A reply that only says “range set” without updating the visible surface is a bug.
+5. Tabs with `child` panels never reach the agent; they switch locally and instantly.
+6. Never let a surface action bypass approval.
 
 ## Safety and approval
 

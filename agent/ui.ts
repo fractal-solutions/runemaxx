@@ -835,7 +835,31 @@ function normalizeComponents(value: unknown): RawComponent[] {
       }
     }
     if (component === 'Tabs') {
-      if (obj.items !== undefined) obj.items = normalizeItems(parseMaybeJson(obj.items));
+      if (obj.items !== undefined) {
+        obj.items = normalizeItems(parseMaybeJson(obj.items));
+        if (Array.isArray(obj.items)) {
+          obj.items = obj.items.map((item, itemIndex) => {
+            if (!isPlainObject(item)) return item;
+            const rawPanel = item.child ?? item.content ?? item.panel
+              ?? (Array.isArray(item.children) ? item.children : undefined);
+            if (rawPanel !== undefined) {
+              const panel = Array.isArray(rawPanel)
+                ? { id: `${obj.id}_panel_${itemIndex}`, component: 'Column', children: rawPanel }
+                : rawPanel;
+              if (isPlainObject(panel)) {
+                const panelId = normalizeNode(panel, obj.id, itemIndex);
+                if (panelId) item.child = panelId;
+              } else if (typeof panel === 'string' && validId(panel)) {
+                item.child = panel;
+              }
+            }
+            delete item.content;
+            delete item.panel;
+            delete item.children;
+            return item;
+          });
+        }
+      }
     }
     if (component === 'KeyValue') {
       if (obj.items === undefined) obj.items = obj.rows ?? obj.data;
@@ -1592,7 +1616,7 @@ export function actionContextForModel(action: UiAction, surface: UiSurface): str
     `Component: ${action.sourceComponentId}`,
     `Action: ${action.name}`,
     `Context: ${context}`,
-    'Treat this as the user pressing a control. Use the normal tool policy and report what changed.',
+    'Treat this as the user pressing a control. If it changes the surface, call ui_update with the new data/components before replying; never claim the value changed without updating it. Use the normal tool policy and report what changed.',
   ].join('\n');
 }
 

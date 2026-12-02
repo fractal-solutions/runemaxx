@@ -122,7 +122,8 @@ Maxx can answer with an inline native surface instead of a wall of Markdown: ver
 - **Components:** `Card`, `Column`, `Row`, `Divider`, `Text`, `Badge`, `Stat`, `KeyValue`, `Table`, `Progress`, `Callout`, `Chart`, `Tabs`, `Button`, `TextField`, `Checkbox`, `Select`, and `Slider`. Nested trees, flat component lists, `type`/`kind` aliases, and common tone/variant names are normalized to the catalog.
 - **Charts:** `Chart` renders native line, area, bar, column, donut/pie, and sparkline views with labels, legends, tones, and optional value labels.
 - **Bindings:** values use `{"@path":"/key"}` against a JSON data model, so an update can refresh a dashboard without rebuilding the transcript.
-- **Actions:** buttons, tabs, and inputs send a structured `ui.action` back to the agent; the agent can answer, run a tool, or update the surface. Destructive actions still go through the normal approval gate.
+- **Actions:** buttons and inputs send a structured `ui.action` back to the agent; the agent can answer, run a tool, or update the surface. Tabs with a `child` panel switch locally and instantly; use a Tabs action only when a tab needs fresh server data. Destructive actions still go through the normal approval gate.
+- **Scroll behavior:** surface updates are applied in place instead of reloading the transcript, so an open dashboard does not jump back to the bottom when its data changes.
 - **Safety:** no HTML, CSS, JavaScript, images, or functions cross the wire. Components are allowlisted; unknown properties are ignored, and depth, node count, text, data size, action context, and table rows are bounded. Obvious secrets are redacted before persistence.
 
 The agent exposes `ui_render`, `ui_update`, and `ui_delete`. See [`docs/agent-ui.md`](docs/agent-ui.md) for the protocol, catalog, renderer mapping, and phased implementation notes.

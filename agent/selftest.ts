@@ -327,6 +327,10 @@ try {
           { type: 'callout', tone: 'warning', title: 'Note', child: { type: 'text', text: 'Details' } },
           { type: 'keyvalue', items: [{ key: 'Branch', value: 'main' }] },
           { type: 'select', label: 'Env', value: 'dev', choices: ['dev', 'prod'], action: { name: 'set_env' } },
+          { type: 'tabs', items: [
+            { label: '7d', value: '7d', child: { type: 'text', text: '7 day data' } },
+            { label: '30d', value: '30d', child: { type: 'text', text: '30 day data' } },
+          ] },
         ],
       }],
     },
@@ -340,6 +344,10 @@ try {
   if (aliasSelect?.options?.[1]?.value !== 'prod' || aliasSelect.action?.event?.name !== 'set_env') {
     throw new Error('Select choices/action shorthand were not normalized');
   }
+  const aliasTabs = aliasComponents.find(component => component.component === 'Tabs');
+  const tabPanel = typeof aliasTabs?.items?.[0]?.child === 'string'
+    && aliasComponents.find(component => component.id === aliasTabs.items[0].child);
+  if (!tabPanel) throw new Error('Tabs child panels were not flattened');
 
   await directRegistry.execute('ui_delete', { sessionId: 'selftest', surfaceId });
   if (directSurfaces.has(surfaceId)) throw new Error('ui_delete did not remove the surface');

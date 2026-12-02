@@ -338,6 +338,8 @@ pub struct State {
     pub draft: TextEdit,
     /// In-progress MaxxUI text fields, keyed by surface/revision/component.
     pub surface_edits: HashMap<String, TextEdit>,
+    /// Locally selected MaxxUI tab, keyed by surface/component.
+    pub surface_tabs: HashMap<String, String>,
     pub api_key_edit: TextEdit,
     pub key_saving: bool,
     pub new_project_edit: TextEdit,
@@ -428,6 +430,7 @@ impl Default for State {
             pending_session_get: None,
             draft: TextEdit::new(""),
             surface_edits: HashMap::new(),
+            surface_tabs: HashMap::new(),
             api_key_edit: TextEdit::new(""),
             key_saving: false,
             new_project_edit: TextEdit::new(""),
@@ -819,15 +822,16 @@ pub fn apply_event(state: &mut State, method: &str, params: &Value) {
             }
         }
         "ui.message" if relevant_event(state, params) => {
-            // Surfaces are persisted in the agent transcript; pull the canonical display
-            // row so live updates and session reload render the same thing.
-            let session_id = {
-                let from_event = text(params, "sessionId");
-                if from_event.is_empty() { state.selected.clone() } else { from_event }
-            };
-            state.status = "Interactive result updated".into();
-            state.surface_edits.clear();
-            request_session(state, &session_id);
+            // Apply in-place updates without replacing the transcript. A full
+            // session.get would stick the viewport back to the bottom and hide a
+            // surface the user is interacting with.
+            if !apply_ui_message(state, params) {
+                let session_id = {
+                    let from_event = text(params, "sessionId");
+                    if from_event.is_empty() { state.selected.clone() } else { from_event }
+                };
+                request_session(state, &session_id);
+            }
         }
         "turn.end" if relevant_event(state, params) => {
             let session_id = text(params, "sessionId");
@@ -938,6 +942,105 @@ pub fn apply_server_request(state: &mut State, wire_id: u64, method: &str, param
         "Waiting for your approval: {}. The turn is paused, not running.",
         tool_label(&text(params, "tool"))
     );
+}
+
+fn message_surface_id(message: &ChatMessage) -> Option<&str> {
+    message.ui.as_ref()?.get("surfaceId")?.as_str()
+}
+
+fn ui_surface_id(params: &Value) -> Option<String> {
+    for key in ["createSurface", "updateComponents", "updateDataModel", "deleteSurface"] {
+        if let Some(id) = params.get(key).and_then(|body| body.get("surfaceId")).and_then(Value::as_str) {
+            return Some(id.to_owned());
+        }
+    }
+    None
+}
+
+fn set_pointer(root: &mut Value, path: &str, value: Value) {
+    if path.is_empty() || path == "/" {
+        *root = value;
+        return;
+    }
+    if let Some(slot) = root.pointer_mut(path) {
+        *slot = value;
+        return;
+    }
+    if !root.is_object() {
+        *root = json!({});
+    }
+    let segments: Vec<String> = path.trim_start_matches('/').split('/')
+        .map(|segment| segment.replace("~1", "/").replace("~0", "~"))
+        .collect();
+    let mut cursor = root;
+    for (index, segment) in segments.iter().enumerate() {
+        let last = index + 1 == segments.len();
+        if !cursor.is_object() {
+            *cursor = json!({});
+        }
+        let object = cursor.as_object_mut().expect("object");
+        if last {
+            object.insert(segment.clone(), value);
+            return;
+        }
+        cursor = object.entry(segment.clone()).or_insert_with(|| json!({}));
+    }
+}
+
+/// Apply updateComponents/updateDataModel/deleteSurface to the visible surface.
+/// Returns false when the event needs a full session refresh (a new surface).
+fn apply_ui_message(state: &mut State, params: &Value) -> bool {
+    let Some(surface_id) = ui_surface_id(params) else { return false };
+    if params.get("createSurface").is_some() {
+        return false;
+    }
+    if params.get("deleteSurface").is_some() {
+        state.messages.retain(|message| message_surface_id(message) != Some(surface_id.as_str()));
+        let prefix = format!("{surface_id}:");
+        state.surface_edits.retain(|key, _| !key.starts_with(&prefix));
+        state.surface_tabs.retain(|key, _| !key.starts_with(&prefix));
+        state.status = "Interactive result closed".into();
+        return true;
+    }
+    let Some(message) = state.messages.iter_mut()
+        .rev()
+        .find(|message| message_surface_id(message) == Some(surface_id.as_str()))
+    else {
+        return false;
+    };
+    let Some(ui) = message.ui.as_mut() else { return false };
+
+    if let Some(update) = params.get("updateComponents") {
+        if let Some(components) = update.get("components").cloned() {
+            if let Some(object) = ui.as_object_mut() {
+                object.insert("components".into(), components);
+            }
+        }
+        state.surface_edits.clear();
+        state.status = "Interactive result updated".into();
+    } else if let Some(update) = params.get("updateDataModel") {
+        if let Some(data) = update.get("data").cloned() {
+            if let Some(object) = ui.as_object_mut() {
+                object.insert("data".into(), data);
+            }
+        } else if let Some(path) = update.get("path").and_then(Value::as_str) {
+            if let Some(value) = update.get("value").cloned() {
+                if let Some(data) = ui.get_mut("data") {
+                    set_pointer(data, path, value);
+                }
+            }
+        }
+        state.surface_edits.clear();
+        state.status = "Interactive result updated".into();
+    } else {
+        return false;
+    }
+
+    let revision = ui.get("revision").and_then(Value::as_u64).unwrap_or(0) + 1;
+    if let Some(object) = ui.as_object_mut() {
+        object.insert("revision".into(), json!(revision));
+    }
+    true
 }
 
 /// Apply a UI → agent response, identified by the request method.
@@ -1202,6 +1305,7 @@ pub fn select_session(state: &mut State, id: String) {
     state.selected = id.clone();
     state.messages.clear();
     state.surface_edits.clear();
+    state.surface_tabs.clear();
     state.diff = None;
     // Retry belongs to one session; never carry it into another.
     state.can_retry = false;
@@ -1218,6 +1322,7 @@ pub fn delete_session(state: &mut State, id: String) {
         state.selected = state.sessions.first().map(|s| s.id.clone()).unwrap_or_default();
         state.messages.clear();
         state.surface_edits.clear();
+        state.surface_tabs.clear();
         state.diff = None;
         state.can_retry = false;
         state.phase = TurnPhase::Idle;
@@ -1782,7 +1887,7 @@ pub fn seed_ui(state: &mut State) {
             "revision": 3,
             "components": [
                 { "id": "root", "component": "Card", "child": "body" },
-                { "id": "body", "component": "Column", "children": ["head", "summary", "stats", "charts", "bars", "tabs", "progress", "checks", "actions"], "gap": 10 },
+                { "id": "body", "component": "Column", "children": ["head", "summary", "stats", "charts", "bars", "progress", "checks", "actions"], "gap": 10 },
                 { "id": "head", "component": "Row", "children": ["title", "status"], "align": "center" },
                 { "id": "title", "component": "Text", "text": { "@path": "/title" }, "variant": "title" },
                 { "id": "status", "component": "Badge", "text": { "@path": "/status" }, "tone": "success" },
@@ -1791,15 +1896,20 @@ pub fn seed_ui(state: &mut State) {
                 { "id": "stat_checks", "component": "Stat", "label": "Checks", "value": { "@path": "/stats/checks" }, "delta": { "@path": "/stats/checks_delta" }, "tone": "success" },
                 { "id": "stat_warn", "component": "Stat", "label": "Warnings", "value": { "@path": "/stats/warnings" }, "delta": { "@path": "/stats/warnings_delta" }, "tone": "warn" },
                 { "id": "stat_time", "component": "Stat", "label": "Duration", "value": { "@path": "/stats/duration" }, "delta": { "@path": "/stats/duration_delta" }, "tone": "info" },
-                { "id": "charts", "component": "Row", "children": ["trend", "mix"], "gap": 12 },
-                { "id": "trend", "component": "Chart", "chartType": "area", "title": "Test duration", "labels": { "@path": "/trend/labels" }, "values": { "@path": "/trend/values" }, "height": 170, "tone": "info" },
+                { "id": "charts", "component": "Row", "children": ["range_tabs", "mix"], "gap": 12 },
+                { "id": "range_tabs", "component": "Tabs", "title": "Range", "value": "7d", "items": [
+                    { "label": "7d", "value": "7d", "child": "range_7d" },
+                    { "label": "30d", "value": "30d", "child": "range_30d" },
+                    { "label": "90d", "value": "90d", "child": "range_90d" }
+                ] },
+                { "id": "range_7d", "component": "Column", "children": ["range_7d_chart"] },
+                { "id": "range_7d_chart", "component": "Chart", "chartType": "area", "title": "Test duration · 7 days", "labels": { "@path": "/ranges/7d/labels" }, "values": { "@path": "/ranges/7d/values" }, "height": 150, "tone": "info" },
+                { "id": "range_30d", "component": "Column", "children": ["range_30d_chart"] },
+                { "id": "range_30d_chart", "component": "Chart", "chartType": "area", "title": "Test duration · 30 days", "labels": { "@path": "/ranges/30d/labels" }, "values": { "@path": "/ranges/30d/values" }, "height": 150, "tone": "success" },
+                { "id": "range_90d", "component": "Column", "children": ["range_90d_chart"] },
+                { "id": "range_90d_chart", "component": "Chart", "chartType": "area", "title": "Test duration · 90 days", "labels": { "@path": "/ranges/90d/labels" }, "values": { "@path": "/ranges/90d/values" }, "height": 150, "tone": "warn" },
                 { "id": "mix", "component": "Chart", "chartType": "donut", "title": "Check mix", "items": { "@path": "/mix" }, "centerLabel": "checks", "centerValue": "3" },
                 { "id": "bars", "component": "Chart", "chartType": "bar", "title": "Duration by check", "items": { "@path": "/bars" } },
-                { "id": "tabs", "component": "Tabs", "title": "Range", "items": [
-                    { "label": "7d", "value": "7d" },
-                    { "label": "30d", "value": "30d" },
-                    { "label": "90d", "value": "90d" }
-                ], "value": "7d", "action": { "event": { "name": "set_range", "context": { "range": "7d" }, "userMessage": "Show the 7 day range" } } },
                 { "id": "progress", "component": "Progress", "label": "Checks passed", "value": { "@path": "/progress" }, "showValue": true },
                 { "id": "checks", "component": "Table", "title": "Checks", "columns": [
                     { "key": "name", "label": "Check" },
@@ -1825,9 +1935,19 @@ pub fn seed_ui(state: &mut State) {
                     "duration": "61s",
                     "duration_delta": "-12% vs last run"
                 },
-                "trend": {
-                    "labels": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
-                    "values": [72, 64, 58, 61, 55, 49, 42]
+                "ranges": {
+                    "7d": {
+                        "labels": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+                        "values": [72, 64, 58, 61, 55, 49, 42]
+                    },
+                    "30d": {
+                        "labels": ["W1", "W2", "W3", "W4"],
+                        "values": [68, 61, 57, 49]
+                    },
+                    "90d": {
+                        "labels": ["Apr", "May", "Jun", "Jul", "Aug", "Sep"],
+                        "values": [84, 76, 71, 66, 58, 49]
+                    }
                 },
                 "mix": [
                     { "label": "Passed", "value": 3, "tone": "success" },

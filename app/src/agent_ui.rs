@@ -65,7 +65,7 @@ impl<'a> Renderer<'a> {
             "Progress" => self.progress(component),
             "Callout" => self.callout(component),
             "Chart" => self.chart(component),
-            "Tabs" => self.tabs(id, component),
+            "Tabs" => self.tabs(id, component, depth),
             "Button" => self.button(id, component),
             "TextField" => self.text_field(id, component),
             "Checkbox" => self.checkbox(id, component),
@@ -533,38 +533,60 @@ impl<'a> Renderer<'a> {
         row().w_full().min_w(0.0).gap(16.0).items_center().child(ring).child(legend)
     }
 
-    fn tabs(&self, id: &str, component: &Value) -> El {
-        let current = self.value_text(component.get("value"));
+    fn tabs(&self, id: &str, component: &Value, depth: usize) -> El {
+        let items = self.resolve(component.get("items")).and_then(Value::as_array).cloned().unwrap_or_default();
+        let key = format!("{}:{}", self.surface_id, id);
+        let mut current = self.state.surface_tabs.get(&key).cloned().unwrap_or_default();
+        if current.is_empty() {
+            current = self.value_text(component.get("value"));
+        }
+        if current.is_empty() {
+            if let Some(first) = items.first() {
+                current = self.value_text(first.get("value"));
+                if current.is_empty() {
+                    current = self.value_text(first.get("label"));
+                }
+            }
+        }
         let action = self.action_for(id, component);
         let mut group = row().w_full().min_w(0.0).gap(4.0).items_center();
-        let items = self.resolve(component.get("items")).and_then(Value::as_array).cloned().unwrap_or_default();
+        let mut selected_panel: Option<String> = None;
         for (index, item) in items.iter().take(12).enumerate() {
             let label = self.value_text(item.get("label"));
-            let value = item.get("value").cloned().unwrap_or(Value::Null);
-            let selected = self.value_text(item.get("value")) == current;
-            let mut button = Button::new(label)
+            let mut value_text = self.value_text(item.get("value"));
+            if value_text.is_empty() {
+                value_text = label.clone();
+            }
+            let selected = value_text == current;
+            let panel = item.get("child").and_then(Value::as_str).map(str::to_owned);
+            if selected {
+                selected_panel = panel.clone();
+            }
+            let mut button = Button::new(label.clone())
                 .control_size(ControlSize::Small)
                 .variant(if selected { ButtonVariant::Contrast } else { ButtonVariant::Outline });
-            if let Some(action) = action.clone() {
-                button = button.on_press(move |s: &mut State| {
-                    let mut action = action.clone();
-                    if action.get("context").is_some_and(Value::is_object) {
-                        action["context"]["value"] = value.clone();
-                    }
+            let tab_key = key.clone();
+            let tab_value = value_text.clone();
+            let tab_label = label.clone();
+            let tab_action = if panel.is_some() { None } else { action.clone() };
+            button = button.on_press(move |s: &mut State| {
+                s.surface_tabs.insert(tab_key.clone(), tab_value.clone());
+                s.status = format!("Showing {tab_label}");
+                if let Some(action) = tab_action.clone() {
                     send_ui_action(s, action);
-                });
-            } else {
-                button = button.disabled(true);
-            }
+                }
+            });
             group = group.child(button.build(self.k).key(format!("ui-tab-{}-{id}-{index}", self.surface_id)));
         }
+        let mut body = col().w_full().min_w(0.0).gap(8.0);
         if let Some(title) = component.get("title") {
-            col().w_full().min_w(0.0).gap(6.0)
-                .child(text(self.value_text(Some(title))).font(self.label_font()).color(self.dim()))
-                .child(group)
-        } else {
-            group
+            body = body.child(text(self.value_text(Some(title))).font(self.label_font()).color(self.dim()));
         }
+        body = body.child(group);
+        if let Some(panel) = selected_panel {
+            body = body.child(self.component(&panel, depth + 1));
+        }
+        body
     }
 
     fn chart_series(&self, component: &Value) -> Vec<(String, Vec<f64>, Color)> {
