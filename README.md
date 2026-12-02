@@ -8,7 +8,7 @@
   A native desktop coding agent that works in your projects, streams its answers, and asks before it changes anything.
 </p>
 
-Maxx pairs a Bun/qflow agent core with a fast Rune GPU interface. It can inspect a codebase, edit files, run shell and git commands, show diffs, and keep several conversations organized — all without leaving the app.
+Maxx pairs a Bun/qflow agent core with a fast Rune GPU interface. It can inspect a codebase, edit files, run shell and git commands, show diffs, keep several conversations organized, and answer with native interactive surfaces — all without leaving the app.
 
 > **Early release:** Maxx is in active development. Start in mock mode to explore the UI, then connect DeepSeek, OpenAI, OpenRouter, Anthropic, or a local Ollama model.
 
@@ -49,10 +49,11 @@ Prefer a specific agent build? Set `QFLOW_AGENT` to its path; point it at a `.ts
 ## Highlights
 
 - **Streaming chat** with readable tool calls and no raw JSON in the conversation.
+- **Native interactive surfaces (MaxxUI)** — dashboards, tables, forms, status cards, and buttons rendered by Rune instead of Markdown, with allowlisted JSON-only components and actions that round-trip to the agent.
 - **Project workspaces** under one MAXX folder; switch, ZIP-export, and typed-confirm delete from the sidebar.
 - **Context-aware session titles** based on the result of the first turn, so the sidebar stays scannable.
 - **Per-session approval modes** — Ask, Auto, and Locked — with destructive commands always gated.
-- **42 qflow tools** for repository work, keyless web search, SQLite, browser/UI testing, verification, checkpoints, and long-running processes.
+- **49 qflow tools** for repository work, keyless web search, SQLite, browser/UI testing, verification, checkpoints, long-running processes, and MaxxUI surfaces.
 - **Process panel** for dev servers and watchers: list, tail, stop, restart, and detected URLs/ports.
 - **MCP server loading** from settings into the same qflow registry, with declared scopes and hidden secrets.
 - **Settable, bounded timeouts** for LLM idle, tools, approvals, web, browser, MCP, and title generation.
@@ -112,7 +113,22 @@ The active folder is shown in the **PROJECT** strip above the chat. Maxx confine
 
 ### Sessions
 
-Use **+ New session** to start a fresh conversation. Maxx assigns a safe fallback immediately, then replaces it after the first turn with a short title based on the actual request, assistant result, and tools used — for example “Agent bridge” or “SQLite migration status”. If title generation is unavailable, it uses a deterministic context fallback. Session rows also show whether a turn is running and the session’s approval mode.
+Use **+ New session** to start a fresh conversation. Maxx assigns a safe fallback immediately, then replaces it after the first successful turn with a short title based on the actual request, assistant result, and tools used — for example “Agent bridge” or “SQLite migration status”. If title generation is unavailable, it uses a deterministic context fallback. Session rows stay title-only and show a running indicator while a turn is active; the approval mode lives in the **PERMISSIONS** bar.
+
+### Interactive surfaces (MaxxUI)
+
+Maxx can answer with an inline native surface instead of a wall of Markdown: verification dashboards, project overviews, tables, status cards, and small forms. The agent sends allowlisted JSON; Rune renders it with the same theme, typography, and controls as the rest of the app.
+
+- **Components:** `Card`, `Column`, `Row`, `Divider`, `Text`, `Badge`, `Stat`, `KeyValue`, `Table`, `Progress`, `Callout`, `Chart`, `Tabs`, `Display`, `Keypad`, `Button`, `TextField`, `Checkbox`, `Select`, and `Slider`. Nested trees, flat component lists, `type`/`kind` aliases, and common tone/variant names are normalized to the catalog.
+- **Charts:** `Chart` renders native line, area, bar, column, donut/pie, and sparkline views with labels, legends, tones, and optional value labels.
+- **Local inputs:** `Display` + `Keypad` provide working calculator, number, letter, and direction pads. Sliders, tabs, keypads, and text fields update locally; values only reach the agent on an explicit submit.
+- **Bindings:** values use `{"@path":"/key"}` against a JSON data model, so an update can refresh a dashboard without rebuilding the transcript.
+- **Actions:** buttons and inputs send a structured `ui.action` back to the agent; the agent can answer, run a tool, or update the surface. Tabs with a `child` panel switch locally and instantly; use a Tabs action only when a tab needs fresh server data. Destructive actions still go through the normal approval gate.
+- **Scroll behavior:** surface updates are applied in place instead of reloading the transcript, so an open dashboard does not jump back to the bottom when its data changes.
+- **Persistent access:** a toolbar `UI` button and a `MaxxUI` chip beside the composer open the newest surface in the right inspector, so a dashboard stays available while the chat scrolls.
+- **Safety:** no HTML, CSS, JavaScript, images, or functions cross the wire. Components are allowlisted; unknown properties are ignored, and depth, node count, text, data size, action context, and table rows are bounded. Obvious secrets are redacted before persistence.
+
+The agent exposes `ui_render`, `ui_update`, and `ui_delete`. See [`docs/agent-ui.md`](docs/agent-ui.md) for the protocol, catalog, renderer mapping, and phased implementation notes.
 
 ### Approvals
 
@@ -210,7 +226,7 @@ Agent stderr and protocol errors appear in the in-app **Diagnostics** card with 
 
 ## Tools
 
-Maxx exposes 42 built-in tools through one qflow `ToolRegistry`, plus any `mcp_<server>_<tool>` loaded from configured MCP servers. The same tool contracts produce the LLM schemas, the approval rules, and the clickable summaries in the chat.
+Maxx exposes 49 built-in tools through one qflow `ToolRegistry`, plus any `mcp_<server>_<tool>` loaded from configured MCP servers. The same tool contracts produce the LLM schemas, the approval rules, and the clickable summaries in the chat.
 
 | Group | Tools | Approval |
 | --- | --- | --- |
@@ -222,6 +238,7 @@ Maxx exposes 42 built-in tools through one qflow `ToolRegistry`, plus any `mcp_<
 | SQLite | `db_schema`, `db_query`, `db_explain`, `db_execute`, `db_migrate_status` | Reads are automatic; writes prompt and destructive SQL always prompts |
 | Browser/UI | `browser_open`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_assert`, `browser_screenshot`, `browser_console`, `browser_network`, `browser_close` | Local Chrome/Edge automation; screenshots save under the project |
 | Processes | `process_start`, `process_list`, `process_logs`, `process_wait`, `process_stop`, `process_restart` | Start/stop/restart prompt; public binds and dangerous commands always prompt |
+| Interactive UI | `ui_render`, `ui_update`, `ui_delete` | Automatic; allowlisted JSON surfaces only; actions that ask for destructive work still prompt |
 | MCP | `mcp_<server>_<tool>` | Declared scopes enforced; write-like calls follow session approval mode |
 
 `web_search` needs no account or API key. It tries DuckDuckGo HTML first, then DuckDuckGo Lite, Mojeek, and Wikipedia, and reports which source answered. It never invents links. `web_fetch` pulls a public page as readable text and stays behind an approval gate.
@@ -233,6 +250,8 @@ Browser tools drive an installed Chrome or Edge over the DevTools protocol. Maxx
 `verify_change` bundles the practical post-edit checks: diff check, git status, project typecheck/lint scripts, and an optional task. `checkpoint` can save, list, load, and restore a named snapshot of a session plus its git state, so risky work has a clean rewind point.
 
 Use `process_start` for dev servers, watchers, and tunnels. It returns immediately with a process id; output and detected `localhost` URLs stream into the **Processes** panel as events. `process_logs`, `process_wait`, `process_stop`, and `process_restart` manage the same process later. Destructive commands and public binds such as `0.0.0.0` always open an approval gate, even in Auto mode or when started from the UI.
+
+Use `ui_render` when a result is easier to scan or act on as a surface, `ui_update` to refresh it after more tool output, and `ui_delete` when it is no longer useful. Surfaces are validated before they reach the renderer; invalid model output comes back as a tool error the agent can correct.
 
 Wire names use underscores for OpenAI/DeepSeek-compatible tool validation. The UI renders them with dots and short human summaries; raw tool JSON never appears in the conversation.
 
@@ -262,7 +281,7 @@ Values set in `.env` provide startup defaults; values changed in **Controls** pe
 ## Development
 
 ```powershell
-bun run selftest    # offline protocol, retry, approval, title, ZIP, and delete smoke test
+bun run selftest    # offline protocol, retry, approval, title, ZIP, delete, and MaxxUI render/action smoke test
 bun run icon        # regenerate app/assets/maxx-icon.png
 bun run app         # run the native app directly (requires Cargo on PATH)
 bun run agent:mock  # run just the agent with the mock adapter
@@ -279,6 +298,8 @@ $bin = 'target\debug\runemaxx.exe'
 & $bin --scene chat --snap target/headless/chat.png --tree target/headless/chat.tree.json --settle
 & $bin --scene approval-light --snap target/headless/approval-light.png --settle
 & $bin --scene failure --snap target/headless/failure.png --settle
+& $bin --scene ui --snap target/headless/ui.png --settle
+& $bin --scene ui-calc --snap target/headless/ui-calc.png --settle
 ```
 
 `--tree` dumps keys, roles, labels, text, and rectangles so layout checks can be automated. Script events in `app/scripts/` use `t`, `type`, `key`, `tap`, and `mark`.
@@ -296,6 +317,7 @@ The UI and agent are separate processes, so either can be tested independently. 
 
 - Durable sessions and budgets for long-running work
 - File tree and multi-pane layouts
+- Expand MaxxUI toward full A2UI compatibility (functions, catalog negotiation, conformance)
 - Web target via Rune's WASM build
 - A trust/sandbox model for custom plugins beyond MCP
 
@@ -303,9 +325,11 @@ The UI and agent are separate processes, so either can be tested independently. 
 
 ```text
 agent/       agent core, protocol, config, selftest
-agent/tools/ qflow tool families: repo, web, database, browser, extras
-app/src/     Rune UI: bridge, protocol, state, view, main
+agent/ui.ts  MaxxUI catalog, validation, limits, and action checks
+agent/tools/ qflow tool families: repo, web, database, browser, extras, ui
+app/src/     Rune UI: bridge, protocol, state, view, agent_ui, main
 app/assets/  Maxx icon used in-app and as the window icon
 app/scripts/ headless interaction scripts
+docs/        design and protocol notes, including docs/agent-ui.md
 vendor/rune/ pinned Rune source for API reference
 ```

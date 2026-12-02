@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
 use rune::{FileDialogOptions, Image, ImageCache, TextEdit, Tx};
@@ -94,6 +94,8 @@ pub struct ChatMessage {
     pub result: Option<Value>,
     pub diff: Option<DiffPayload>,
     pub error: Option<String>,
+    /// A MaxxUI surface attached to this transcript row.
+    pub ui: Option<Value>,
 }
 
 impl ChatMessage {
@@ -108,6 +110,7 @@ impl ChatMessage {
             result: None,
             diff: None,
             error: None,
+            ui: None,
         }
     }
 }
@@ -333,6 +336,12 @@ pub struct State {
     pub show_splash: bool,
     pub pending_session_get: Option<String>,
     pub draft: TextEdit,
+    /// In-progress MaxxUI text fields, keyed by surface/revision/component.
+    pub surface_edits: HashMap<String, TextEdit>,
+    /// Locally selected MaxxUI tab, keyed by surface/component.
+    pub surface_tabs: HashMap<String, String>,
+    /// Local MaxxUI values for sliders, displays and keypads.
+    pub surface_values: HashMap<String, String>,
     pub api_key_edit: TextEdit,
     pub key_saving: bool,
     pub new_project_edit: TextEdit,
@@ -360,6 +369,7 @@ pub struct State {
     pub diff: Option<AppDiff>,
     pub show_settings: bool,
     pub show_processes: bool,
+    pub show_ui_panel: bool,
     pub timeouts: TimeoutSettings,
     pub mcp_servers: Vec<McpServerInfo>,
     pub processes: Vec<ProcessInfo>,
@@ -422,6 +432,9 @@ impl Default for State {
             show_splash: true,
             pending_session_get: None,
             draft: TextEdit::new(""),
+            surface_edits: HashMap::new(),
+            surface_tabs: HashMap::new(),
+            surface_values: HashMap::new(),
             api_key_edit: TextEdit::new(""),
             key_saving: false,
             new_project_edit: TextEdit::new(""),
@@ -449,6 +462,7 @@ impl Default for State {
             diff: None,
             show_settings: false,
             show_processes: false,
+            show_ui_panel: false,
             timeouts: TimeoutSettings::default(),
             mcp_servers: Vec::new(),
             processes: Vec::new(),
@@ -699,6 +713,7 @@ fn message_from_value(value: &Value) -> Option<ChatMessage> {
     message.args = value.get("args").cloned().unwrap_or(Value::Null);
     message.result = value.get("result").cloned();
     message.error = value.get("error").and_then(Value::as_str).map(str::to_owned);
+    message.ui = value.get("ui").cloned().filter(|ui| !ui.is_null());
     message.diff = value.get("diff").and_then(Value::as_object).map(|diff| DiffPayload {
         path: text(&Value::Object(diff.clone()), "path"),
         before: text(&Value::Object(diff.clone()), "before"),
@@ -811,6 +826,18 @@ pub fn apply_event(state: &mut State, method: &str, params: &Value) {
                 state.status = format!("Changed {}", payload.path);
             }
         }
+        "ui.message" if relevant_event(state, params) => {
+            // Apply in-place updates without replacing the transcript. A full
+            // session.get would stick the viewport back to the bottom and hide a
+            // surface the user is interacting with.
+            if !apply_ui_message(state, params) {
+                let session_id = {
+                    let from_event = text(params, "sessionId");
+                    if from_event.is_empty() { state.selected.clone() } else { from_event }
+                };
+                request_session(state, &session_id);
+            }
+        }
         "turn.end" if relevant_event(state, params) => {
             let session_id = text(params, "sessionId");
             let ok = bool_value(params, "ok");
@@ -920,6 +947,106 @@ pub fn apply_server_request(state: &mut State, wire_id: u64, method: &str, param
         "Waiting for your approval: {}. The turn is paused, not running.",
         tool_label(&text(params, "tool"))
     );
+}
+
+fn message_surface_id(message: &ChatMessage) -> Option<&str> {
+    message.ui.as_ref()?.get("surfaceId")?.as_str()
+}
+
+fn ui_surface_id(params: &Value) -> Option<String> {
+    for key in ["createSurface", "updateComponents", "updateDataModel", "deleteSurface"] {
+        if let Some(id) = params.get(key).and_then(|body| body.get("surfaceId")).and_then(Value::as_str) {
+            return Some(id.to_owned());
+        }
+    }
+    None
+}
+
+fn set_pointer(root: &mut Value, path: &str, value: Value) {
+    if path.is_empty() || path == "/" {
+        *root = value;
+        return;
+    }
+    if let Some(slot) = root.pointer_mut(path) {
+        *slot = value;
+        return;
+    }
+    if !root.is_object() {
+        *root = json!({});
+    }
+    let segments: Vec<String> = path.trim_start_matches('/').split('/')
+        .map(|segment| segment.replace("~1", "/").replace("~0", "~"))
+        .collect();
+    let mut cursor = root;
+    for (index, segment) in segments.iter().enumerate() {
+        let last = index + 1 == segments.len();
+        if !cursor.is_object() {
+            *cursor = json!({});
+        }
+        let object = cursor.as_object_mut().expect("object");
+        if last {
+            object.insert(segment.clone(), value);
+            return;
+        }
+        cursor = object.entry(segment.clone()).or_insert_with(|| json!({}));
+    }
+}
+
+/// Apply updateComponents/updateDataModel/deleteSurface to the visible surface.
+/// Returns false when the event needs a full session refresh (a new surface).
+fn apply_ui_message(state: &mut State, params: &Value) -> bool {
+    let Some(surface_id) = ui_surface_id(params) else { return false };
+    if params.get("createSurface").is_some() {
+        return false;
+    }
+    if params.get("deleteSurface").is_some() {
+        state.messages.retain(|message| message_surface_id(message) != Some(surface_id.as_str()));
+        let prefix = format!("{surface_id}:");
+        state.surface_edits.retain(|key, _| !key.starts_with(&prefix));
+        state.surface_tabs.retain(|key, _| !key.starts_with(&prefix));
+        state.surface_values.retain(|key, _| !key.starts_with(&prefix));
+        state.status = "Interactive result closed".into();
+        return true;
+    }
+    let Some(message) = state.messages.iter_mut()
+        .rev()
+        .find(|message| message_surface_id(message) == Some(surface_id.as_str()))
+    else {
+        return false;
+    };
+    let Some(ui) = message.ui.as_mut() else { return false };
+
+    if let Some(update) = params.get("updateComponents") {
+        if let Some(components) = update.get("components").cloned() {
+            if let Some(object) = ui.as_object_mut() {
+                object.insert("components".into(), components);
+            }
+        }
+        state.surface_edits.clear();
+        state.status = "Interactive result updated".into();
+    } else if let Some(update) = params.get("updateDataModel") {
+        if let Some(data) = update.get("data").cloned() {
+            if let Some(object) = ui.as_object_mut() {
+                object.insert("data".into(), data);
+            }
+        } else if let Some(path) = update.get("path").and_then(Value::as_str) {
+            if let Some(value) = update.get("value").cloned() {
+                if let Some(data) = ui.get_mut("data") {
+                    set_pointer(data, path, value);
+                }
+            }
+        }
+        state.surface_edits.clear();
+        state.status = "Interactive result updated".into();
+    } else {
+        return false;
+    }
+
+    let revision = ui.get("revision").and_then(Value::as_u64).unwrap_or(0) + 1;
+    if let Some(object) = ui.as_object_mut() {
+        object.insert("revision".into(), json!(revision));
+    }
+    true
 }
 
 /// Apply a UI → agent response, identified by the request method.
@@ -1094,6 +1221,35 @@ fn bridge(state: &mut State) -> Option<Bridge> {
     state.bridge.clone()
 }
 
+/// Send a validated `ui.action` to the agent. The agent either starts a turn or
+/// queues the action as a steer while the current turn is running.
+pub fn send_ui_action(state: &mut State, action: Value) {
+    let session_id = state.selected.clone();
+    if !state.busy {
+        let name = action.get("name").and_then(Value::as_str).unwrap_or("action");
+        let fallback = format!("UI action: {}", name.replace('_', " "));
+        let text = action.get("userMessage").and_then(Value::as_str).map(str::to_owned).unwrap_or(fallback);
+        state.messages.push(ChatMessage {
+            id: format!("ui-action-{}", now()),
+            role: Role::User,
+            text,
+            ..ChatMessage::new(String::new(), Role::User)
+        });
+        state.busy = true;
+        state.phase = TurnPhase::Running;
+        state.can_retry = false;
+        state.status = "UI action sent — agent is responding.".into();
+    } else {
+        state.status = "UI action queued — agent will pick it up between steps.".into();
+    }
+    if let Some(bridge) = bridge(state) {
+        bridge.request(
+            "ui.action",
+            json!({ "version": "1.0", "sessionId": session_id, "action": action }),
+        );
+    }
+}
+
 pub fn send_prompt(state: &mut State, _tx: &mut Tx) {
     let body = state.draft.text.trim().to_owned();
     if body.is_empty() {
@@ -1154,6 +1310,9 @@ pub fn select_session(state: &mut State, id: String) {
     }
     state.selected = id.clone();
     state.messages.clear();
+    state.surface_edits.clear();
+    state.surface_tabs.clear();
+    state.surface_values.clear();
     state.diff = None;
     // Retry belongs to one session; never carry it into another.
     state.can_retry = false;
@@ -1169,6 +1328,9 @@ pub fn delete_session(state: &mut State, id: String) {
     if state.selected == id {
         state.selected = state.sessions.first().map(|s| s.id.clone()).unwrap_or_default();
         state.messages.clear();
+        state.surface_edits.clear();
+        state.surface_tabs.clear();
+        state.surface_values.clear();
         state.diff = None;
         state.can_retry = false;
         state.phase = TurnPhase::Idle;
@@ -1673,8 +1835,16 @@ pub fn copy_process_logs(state: &mut State, tx: &mut Tx, id: String) {
     state.status = "Process logs copied".into();
 }
 
+pub fn toggle_ui_panel(state: &mut State) {
+    state.show_ui_panel = !state.show_ui_panel;
+    if state.show_ui_panel {
+        state.show_processes = false;
+    }
+}
+
 pub fn open_diff(state: &mut State, payload: &DiffPayload) {
     state.diff = Some(AppDiff::new(payload));
+    state.show_ui_panel = false;
 }
 
 pub fn close_diff(state: &mut State) {
@@ -1711,9 +1881,157 @@ pub fn seed_chat(state: &mut State) {
     state.messages = vec![
         ChatMessage { id: "u1".into(), role: Role::User, text: "Add jitter to the retry backoff in src/net/backoff.rs".into(), ..ChatMessage::new("u1".into(), Role::User) },
         ChatMessage { id: "a1".into(), role: Role::Assistant, text: "I’ll read the current backoff implementation first, then patch the delay calculation.\n\nThe change adds a small random component so clients that failed together do not retry in lockstep.".into(), ..ChatMessage::new("a1".into(), Role::Assistant) },
-        ChatMessage { id: "t1".into(), role: Role::Tool, text: String::new(), streaming: false, name: "repo_read_file".into(), args: json!({"path":"src/net/backoff.rs"}), result: Some(json!({"bytes":412})), diff: None, error: None },
+        ChatMessage { id: "t1".into(), role: Role::Tool, text: String::new(), streaming: false, name: "repo_read_file".into(), args: json!({"path":"src/net/backoff.rs"}), result: Some(json!({"bytes":412})), diff: None, error: None, ui: None },
     ];
     state.draft = TextEdit::new("Looks good, run the tests");
+}
+
+/// Snapshot scene for the MaxxUI renderer and interaction path.
+pub fn seed_ui(state: &mut State) {
+    seed_chat(state);
+    state.show_splash = false;
+    state.show_project_picker = false;
+    state.status = "Verification dashboard · MaxxUI".into();
+    state.messages.push(ChatMessage {
+        id: "ui-demo".into(),
+        role: Role::Assistant,
+        text: "I collected the checks that matter for this change.".into(),
+        ui: Some(json!({
+            "surfaceId": "ui-demo",
+            "catalogId": "maxx://catalogs/maxxui/v1/catalog.json",
+            "title": "Verification dashboard",
+            "revision": 3,
+            "components": [
+                { "id": "root", "component": "Card", "child": "body" },
+                { "id": "body", "component": "Column", "children": ["head", "summary", "stats", "charts", "bars", "progress", "checks", "actions"], "gap": 10 },
+                { "id": "head", "component": "Row", "children": ["title", "status"], "align": "center" },
+                { "id": "title", "component": "Text", "text": { "@path": "/title" }, "variant": "title" },
+                { "id": "status", "component": "Badge", "text": { "@path": "/status" }, "tone": "success" },
+                { "id": "summary", "component": "Text", "text": { "@path": "/summary" }, "variant": "muted" },
+                { "id": "stats", "component": "Row", "children": ["stat_checks", "stat_warn", "stat_time"], "gap": 8 },
+                { "id": "stat_checks", "component": "Stat", "label": "Checks", "value": { "@path": "/stats/checks" }, "delta": { "@path": "/stats/checks_delta" }, "tone": "success" },
+                { "id": "stat_warn", "component": "Stat", "label": "Warnings", "value": { "@path": "/stats/warnings" }, "delta": { "@path": "/stats/warnings_delta" }, "tone": "warn" },
+                { "id": "stat_time", "component": "Stat", "label": "Duration", "value": { "@path": "/stats/duration" }, "delta": { "@path": "/stats/duration_delta" }, "tone": "info" },
+                { "id": "charts", "component": "Row", "children": ["range_tabs", "mix"], "gap": 12 },
+                { "id": "range_tabs", "component": "Tabs", "title": "Range", "value": "7d", "items": [
+                    { "label": "7d", "value": "7d", "child": "range_7d" },
+                    { "label": "30d", "value": "30d", "child": "range_30d" },
+                    { "label": "90d", "value": "90d", "child": "range_90d" }
+                ] },
+                { "id": "range_7d", "component": "Column", "children": ["range_7d_chart"] },
+                { "id": "range_7d_chart", "component": "Chart", "chartType": "area", "title": "Test duration · 7 days", "labels": { "@path": "/ranges/7d/labels" }, "values": { "@path": "/ranges/7d/values" }, "height": 150, "tone": "info" },
+                { "id": "range_30d", "component": "Column", "children": ["range_30d_chart"] },
+                { "id": "range_30d_chart", "component": "Chart", "chartType": "area", "title": "Test duration · 30 days", "labels": { "@path": "/ranges/30d/labels" }, "values": { "@path": "/ranges/30d/values" }, "height": 150, "tone": "success" },
+                { "id": "range_90d", "component": "Column", "children": ["range_90d_chart"] },
+                { "id": "range_90d_chart", "component": "Chart", "chartType": "area", "title": "Test duration · 90 days", "labels": { "@path": "/ranges/90d/labels" }, "values": { "@path": "/ranges/90d/values" }, "height": 150, "tone": "warn" },
+                { "id": "mix", "component": "Chart", "chartType": "donut", "title": "Check mix", "items": { "@path": "/mix" }, "centerLabel": "checks", "centerValue": "3" },
+                { "id": "bars", "component": "Chart", "chartType": "bar", "title": "Duration by check", "items": { "@path": "/bars" } },
+                { "id": "progress", "component": "Progress", "label": "Checks passed", "value": { "@path": "/progress" }, "showValue": true },
+                { "id": "checks", "component": "Table", "title": "Checks", "columns": [
+                    { "key": "name", "label": "Check" },
+                    { "key": "result", "label": "Result" },
+                    { "key": "time", "label": "Time" }
+                ], "rows": { "@path": "/checks" }, "empty": "No checks have run yet." },
+                { "id": "actions", "component": "Row", "children": ["rerun", "open"], "gap": 6 },
+                { "id": "rerun", "component": "Button", "child": "rerun_label", "variant": "primary", "action": { "event": { "name": "run_checks", "context": { "scope": "all" }, "userMessage": "Run the project checks again" } } },
+                { "id": "rerun_label", "component": "Text", "text": "Run again" },
+                { "id": "open", "component": "Button", "child": "open_label", "variant": "ghost", "action": { "event": { "name": "open_logs", "context": { "scope": "last" }, "userMessage": "Open the last check log" } } },
+                { "id": "open_label", "component": "Text", "text": "Open log" }
+            ],
+            "data": {
+                "title": "Verification dashboard",
+                "status": "PASS",
+                "summary": "3 of 3 checks passed. One warning remains in the migration path.",
+                "progress": 1.0,
+                "stats": {
+                    "checks": "3/3",
+                    "checks_delta": "all passing",
+                    "warnings": "1",
+                    "warnings_delta": "migration path",
+                    "duration": "61s",
+                    "duration_delta": "-12% vs last run"
+                },
+                "ranges": {
+                    "7d": {
+                        "labels": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+                        "values": [72, 64, 58, 61, 55, 49, 42]
+                    },
+                    "30d": {
+                        "labels": ["W1", "W2", "W3", "W4"],
+                        "values": [68, 61, 57, 49]
+                    },
+                    "90d": {
+                        "labels": ["Apr", "May", "Jun", "Jul", "Aug", "Sep"],
+                        "values": [84, 76, 71, 66, 58, 49]
+                    }
+                },
+                "mix": [
+                    { "label": "Passed", "value": 3, "tone": "success" },
+                    { "label": "Warnings", "value": 1, "tone": "warn" }
+                ],
+                "bars": [
+                    { "label": "cargo check", "value": 42, "tone": "info" },
+                    { "label": "bun run selftest", "value": 18, "tone": "success" },
+                    { "label": "git diff --check", "value": 1, "tone": "neutral" }
+                ],
+                "checks": [
+                    { "name": "cargo check", "result": "passed", "time": "42s" },
+                    { "name": "bun run selftest", "result": "passed", "time": "18s" },
+                    { "name": "git diff --check", "result": "passed", "time": "1s" }
+                ]
+            },
+            "createdAt": 0,
+            "updatedAt": 0
+        })),
+        ..ChatMessage::new("ui-demo".into(), Role::Assistant)
+    });
+}
+
+/// Snapshot scene for local keypads, displays and a slider.
+pub fn seed_ui_calc(state: &mut State) {
+    seed_chat(state);
+    state.show_splash = false;
+    state.show_project_picker = false;
+    state.status = "Input lab · MaxxUI".into();
+    state.messages.push(ChatMessage {
+        id: "ui-calc".into(),
+        role: Role::Assistant,
+        text: "Local inputs stay in the surface; only an explicit submit reaches me.".into(),
+        ui: Some(json!({
+            "surfaceId": "ui-calc",
+            "catalogId": "maxx://catalogs/maxxui/v1/catalog.json",
+            "title": "Input lab",
+            "revision": 1,
+            "components": [
+                { "id": "root", "component": "Card", "child": "body" },
+                { "id": "body", "component": "Column", "children": ["tabs", "volume_display", "volume"], "gap": 10 },
+                { "id": "tabs", "component": "Tabs", "title": "Input mode", "value": "calc", "items": [
+                    { "label": "Calculator", "value": "calc", "child": "panel_calc" },
+                    { "label": "Number", "value": "number", "child": "panel_number" },
+                    { "label": "Letters", "value": "letters", "child": "panel_letters" },
+                    { "label": "Direction", "value": "direction", "child": "panel_direction" }
+                ] },
+                { "id": "panel_calc", "component": "Column", "children": ["calc_display", "calc_pad"] },
+                { "id": "calc_display", "component": "Display", "label": "Calculator", "value": { "@path": "/calc" }, "placeholder": "0" },
+                { "id": "calc_pad", "component": "Keypad", "mode": "calculator", "value": { "@path": "/calc" }, "action": { "event": { "name": "submit_calc", "context": { "field": "calc" }, "userMessage": "Submit the calculator value" } } },
+                { "id": "panel_number", "component": "Column", "children": ["number_display", "number_pad"] },
+                { "id": "number_display", "component": "Display", "label": "Number pad", "value": { "@path": "/number" }, "placeholder": "0" },
+                { "id": "number_pad", "component": "Keypad", "mode": "number", "value": { "@path": "/number" }, "action": { "event": { "name": "submit_number", "context": { "field": "number" }, "userMessage": "Submit the number" } } },
+                { "id": "panel_letters", "component": "Column", "children": ["letters_display", "letters_pad"] },
+                { "id": "letters_display", "component": "Display", "label": "Letter pad", "value": { "@path": "/letters" }, "placeholder": "Type here" },
+                { "id": "letters_pad", "component": "Keypad", "mode": "letters", "value": { "@path": "/letters" }, "action": { "event": { "name": "submit_text", "context": { "field": "letters" }, "userMessage": "Submit the typed text" } } },
+                { "id": "panel_direction", "component": "Column", "children": ["direction_display", "direction_pad"] },
+                { "id": "direction_display", "component": "Display", "label": "Direction pad", "value": { "@path": "/direction" }, "placeholder": "Press a direction" },
+                { "id": "direction_pad", "component": "Keypad", "mode": "direction", "value": { "@path": "/direction" } },
+                { "id": "volume_display", "component": "Display", "label": "Volume", "value": { "@path": "/volume" }, "prefix": "" },
+                { "id": "volume", "component": "Slider", "label": "Drag to set volume", "value": { "@path": "/volume" }, "min": 0, "max": 100, "step": 1 }
+            ],
+            "data": { "calc": "", "number": "", "letters": "", "direction": "", "volume": 40 },
+            "createdAt": 0,
+            "updatedAt": 0
+        })),
+        ..ChatMessage::new("ui-calc".into(), Role::Assistant)
+    });
 }
 
 /// Headless scene for the typed project-deletion gate.
