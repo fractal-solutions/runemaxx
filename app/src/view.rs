@@ -1,11 +1,18 @@
 use rune::{
-    col, color::hex, el, row, text, Color, Cx, El, ScrollSpec, SurfaceFit, TextEdit, TextStyle,
+    col, color::hex, el, icon, row, text, Color, Cx, El, Icon, ScrollSpec, SurfaceFit, TextEdit,
+    TextStyle,
 };
 use rune_kit::diff::DiffView;
 use rune_kit::markdown::{Markdown, MarkdownStyle};
 use rune_kit::shell::{SidebarToggle, SplitView, Toolbar};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, PaletteSeed, TextArea, TextInput};
 use serde_json::Value;
+
+static UI_ICON: Icon = Icon {
+    name: "maxxui-grid",
+    view: 16.0,
+    body: r#"<rect x="1.5" y="1.5" width="5.8" height="5.8" rx="1.5" fill="currentColor"/><rect x="8.7" y="1.5" width="5.8" height="5.8" rx="1.5" fill="currentColor" opacity="0.62"/><rect x="1.5" y="8.7" width="5.8" height="5.8" rx="1.5" fill="currentColor" opacity="0.62"/><rect x="8.7" y="8.7" width="5.8" height="5.8" rx="1.5" fill="currentColor" opacity="0.34"/>"#,
+};
 
 use crate::state::{
     answer_approval, cancel_delete_project, clear_diagnostics, close_diff, confirm_delete_project, toggle_diagnostics,
@@ -135,12 +142,14 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let ui_count = s.messages.iter().filter(|message| message.ui.is_some()).count();
     let ui_control = if ui_count > 0 {
         Button::new(format!("UI {ui_count}"))
+            .icon(&UI_ICON)
             .control_size(ControlSize::Small)
             .variant(if s.show_ui_panel { ButtonVariant::Contrast } else { ButtonVariant::Outline })
+            .help("Open the newest MaxxUI surface")
             .on_press(toggle_ui_panel)
             .build(&k)
             .key("ui-panel-toggle")
-            .w(62.0)
+            .w(76.0)
     } else {
         el_none()
     };
@@ -1258,12 +1267,37 @@ fn ui_fab(s: &State, k: &Kit) -> El {
     if s.show_ui_panel || latest_ui(s).is_none() || s.show_splash {
         return el_none();
     }
-    Button::new("MaxxUI")
+    let count = s.messages.iter().filter(|message| message.ui.is_some()).count();
+    let accessible = if count == 1 { "MaxxUI, 1 surface".to_owned() } else { format!("MaxxUI, {count} surfaces") };
+    let small_font = k.ty.text_xsmall_medium;
+    let badge_fill = k.alpha(k.c.text_contrast, 0.15);
+    let top = k.c.bg_contrast.mix(k.c.text_accent, 0.20);
+    let bottom = k.c.bg_contrast.mix(k.c.text_accent, 0.05);
+    Button::new(accessible)
+        .label_with(move |font, ink| {
+            row().gap(8.0).items_center()
+                .child(icon(&UI_ICON, 15.0).color(ink))
+                .child(text("MaxxUI").font(font).color(ink))
+                .child(
+                    row().h(18.0).px(6.0).radius(9.0).fill(badge_fill).items_center()
+                        .child(text(count.to_string()).font(small_font).color(ink)),
+                )
+        })
         .control_size(ControlSize::Small)
         .variant(ButtonVariant::Contrast)
+        .help("Open the newest MaxxUI surface")
         .on_press(toggle_ui_panel)
         .build(k)
         .key("ui-fab")
+        .h(42.0)
+        .px(15.0)
+        .radius(21.0)
+        .gradient(top, bottom)
+        .border_gradient(1.0, k.alpha(k.c.white, 0.38), k.alpha(k.c.black, 0.28))
+        .shadow(14.0, 30.0, k.alpha(k.c.black, 0.34))
+        .shadow(2.0, 6.0, k.alpha(k.c.black, 0.22))
+        .hover_fill(k.alpha(k.c.white, 0.08))
+        .press_scale(0.98)
         .pin(None, None, Some(22.0), Some(220.0))
 }
 
