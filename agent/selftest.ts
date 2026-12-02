@@ -204,13 +204,14 @@ try {
   const many = await directRegistry.execute('repo_read_many', { paths: ['package.json', 'README.md'] });
   if (many.result?.files?.length !== 2) throw new Error('repo_read_many did not read both files');
 
-  const surfaceComponents = [
-    { id: 'root', component: 'Card', child: 'body' },
-    { id: 'body', component: 'Column', children: ['title', 'run'] },
-    { id: 'title', component: 'Text', text: { '@path': '/title' } },
-    { id: 'run', component: 'Button', child: 'run_label', action: { event: { name: 'run_checks', context: { scope: 'all' }, userMessage: 'Run checks' } } },
-    { id: 'run_label', component: 'Text', text: 'Run checks' },
-  ];
+  const surfaceComponents = [{
+    id: 'root', type: 'card', title: 'Verification', children: [{
+      id: 'body', type: 'column', children: [
+        { id: 'title', type: 'text', text: { '@path': '/title' }, variant: 'heading' },
+        { id: 'run', type: 'button', label: 'Run checks', event: { name: 'run_checks', context: { scope: 'all' }, userMessage: 'Run checks' } },
+      ],
+    }],
+  }];
   const rendered = await directRegistry.execute('ui_render', {
     sessionId: 'selftest', title: 'Verification', components: surfaceComponents, dataModel: { title: 'Checks' },
   });
@@ -249,11 +250,11 @@ try {
       createSurface: {
         surfaceId: 'ui-bad',
         catalogId: MAXXUI_CATALOG_ID,
-        components: [{ id: 'root', component: 'Card', child: 'missing' }],
+        components: [{ id: 'root', component: 'NotARealWidget' }],
       },
     });
   } catch { invalidRejected = true; }
-  if (!invalidRejected) throw new Error('invalid ui component reference was accepted');
+  if (!invalidRejected) throw new Error('unknown ui component was accepted');
   const scrubbed = parseUiMessage({
     version: '1.0',
     createSurface: {
@@ -264,6 +265,82 @@ try {
     },
   });
   if (!JSON.stringify(scrubbed).includes('[redacted]')) throw new Error('surface secrets were not redacted');
+
+  // Models often emit nested trees with type/kind aliases and cosmetic variants.
+  // These should normalize instead of failing the whole surface.
+  const friendly = parseUiMessage({
+    version: '1.0',
+    createSurface: {
+      surfaceId: 'ui-friendly',
+      components: [{
+        id: 'root', type: 'card', title: 'Checks', gap: '10px', children: [
+          { type: 'text', text: 'Verification', variant: 'heading' },
+          { type: 'badge', label: 'PASS', tone: 'positive' },
+          { type: 'progress', value: 100, max: 100, label: 'Passed', showValue: 'true' },
+          { type: 'table', headers: ['Check', 'Result'], rows: [['cargo check', 'passed']] },
+          { type: 'button', label: 'Run again', event: 'run_checks' },
+        ],
+      }],
+    },
+  });
+  const friendlyComponents: any[] = (friendly as any).createSurface.components;
+  const friendlyRoot = friendlyComponents.find(component => component.id === 'root');
+  if (friendlyRoot?.component !== 'Card') throw new Error('nested Card type alias was not normalized');
+  if (!Array.isArray(friendlyRoot.children) || friendlyRoot.children.length !== 5) {
+    throw new Error('nested children were not flattened');
+  }
+  const friendlyBadge = friendlyComponents.find(component => component.component === 'Badge');
+  if (friendlyBadge?.tone !== 'success') throw new Error('tone alias was not normalized');
+  const friendlyButton = friendlyComponents.find(component => component.component === 'Button');
+  if (friendlyButton?.label !== 'Run again' || friendlyButton.action?.event?.name !== 'run_checks') {
+    throw new Error('button label/event shorthand was not normalized');
+  }
+  const friendlyProgress = friendlyComponents.find(component => component.component === 'Progress');
+  if (friendlyProgress?.max !== 100 || friendlyProgress.showValue !== true) {
+    throw new Error('progress max/showValue were not normalized');
+  }
+  const friendlyTable = friendlyComponents.find(component => component.component === 'Table');
+  if (friendlyTable?.columns?.[0]?.key !== 'Check' || friendlyTable.rows?.[0]?.Result !== 'passed') {
+    throw new Error('table headers/array rows were not normalized');
+  }
+
+  const repaired = parseUiMessage({
+    version: '1.0',
+    createSurface: {
+      surfaceId: 'ui-repaired',
+      components: [{
+        root: { type: 'Card', children: [{ btn: { type: 'Button', label: 'Go', child: 'Missing' } }] },
+      }],
+    },
+  });
+  const repairedButton: any = (repaired as any).createSurface.components.find((component: any) => component.component === 'Button');
+  if (!repairedButton || repairedButton.child !== undefined) {
+    throw new Error('wrapper/dangling component reference was not repaired');
+  }
+
+  const aliases = parseUiMessage({
+    version: '1.0',
+    createSurface: {
+      surfaceId: 'ui-aliases',
+      components: [{
+        id: 'root', type: 'Column', children: [
+          { type: 'callout', tone: 'warning', title: 'Note', child: { type: 'text', text: 'Details' } },
+          { type: 'keyvalue', items: [{ key: 'Branch', value: 'main' }] },
+          { type: 'select', label: 'Env', value: 'dev', choices: ['dev', 'prod'], action: { name: 'set_env' } },
+        ],
+      }],
+    },
+  });
+  const aliasComponents: any[] = (aliases as any).createSurface.components;
+  const aliasCallout = aliasComponents.find(component => component.component === 'Callout');
+  if (typeof aliasCallout?.child !== 'string') throw new Error('Callout child was not normalized');
+  const aliasItems = aliasComponents.find(component => component.component === 'KeyValue');
+  if (aliasItems?.items?.[0]?.label !== 'Branch') throw new Error('KeyValue items were not normalized');
+  const aliasSelect = aliasComponents.find(component => component.component === 'Select');
+  if (aliasSelect?.options?.[1]?.value !== 'prod' || aliasSelect.action?.event?.name !== 'set_env') {
+    throw new Error('Select choices/action shorthand were not normalized');
+  }
+
   await directRegistry.execute('ui_delete', { sessionId: 'selftest', surfaceId });
   if (directSurfaces.has(surfaceId)) throw new Error('ui_delete did not remove the surface');
 

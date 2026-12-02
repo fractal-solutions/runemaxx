@@ -29,13 +29,13 @@ export function uiTools(context: ToolContext): ToolSpec[] {
   return [
     new ToolSpec({
       name: 'ui_render',
-      description: `Render an inline, interactive MaxxUI surface (dashboard, table, form or status card) in the transcript. Components: ${COMPONENT_HINT}. Use one root component with id "root". Bind values with {"@path":"/key"} into dataModel. Buttons and inputs use {"event":{"name":"action_name","context":{...},"userMessage":"..."}}. No HTML, CSS, JavaScript, images, or functions.`,
+      description: `Render an inline, interactive MaxxUI surface (dashboard, table, form or status card) in the transcript. Components: ${COMPONENT_HINT}. Components may be nested or flat; each needs an id and component (type/kind are accepted and normalized). Use one root component with id "root" or let Maxx wrap the top-level components. Bind values with {"@path":"/key"} into dataModel. Buttons and inputs use {"event":{"name":"action_name","context":{...},"userMessage":"..."}} or a top-level label + action. No HTML, CSS, JavaScript, images, or functions. Example: [{"id":"root","component":"Card","children":[{"id":"title","component":"Text","text":"Verification"},{"id":"run","component":"Button","label":"Run again","action":{"event":{"name":"run_checks"}}}]}]`,
       parameters: {
         type: 'object',
         properties: {
           surfaceId: { type: 'string', description: 'Optional stable id. Generated when omitted.' },
           title: { type: 'string', description: 'Short surface title shown above the result.' },
-          components: { type: 'array', items: { type: 'object' }, description: 'Flat component list with ids and references.' },
+          components: { type: 'array', items: { type: 'object' }, description: 'Component tree or flat list; nested children are flattened automatically.' },
           dataModel: { type: 'object', description: 'JSON data addressed by @path bindings.' },
         },
         required: ['components'],
@@ -62,12 +62,13 @@ export function uiTools(context: ToolContext): ToolSpec[] {
             dataModel: args.dataModel ?? args.data ?? {},
           },
         };
+        let normalized;
         try {
-          parseUiMessage(message);
+          normalized = parseUiMessage(message);
         } catch (error) {
           throw invalid(error);
         }
-        context.uiMessage!(sessionId, message as unknown as Record<string, unknown>);
+        context.uiMessage!(sessionId, normalized as unknown as Record<string, unknown>);
         const surface = surfaceExists(context, sessionId, surfaceId);
         return {
           ok: true,
@@ -85,7 +86,7 @@ export function uiTools(context: ToolContext): ToolSpec[] {
         type: 'object',
         properties: {
           surfaceId: { type: 'string', description: 'Surface to update.' },
-          components: { type: 'array', items: { type: 'object' }, description: 'Replacement component list.' },
+          components: { type: 'array', items: { type: 'object' }, description: 'Replacement component tree or flat list; nested children are flattened automatically.' },
           dataModel: { type: 'object', description: 'Replacement data model.' },
           dataPath: { type: 'string', description: 'JSON pointer such as /checks/0/status.' },
           value: { description: 'Value to set at dataPath.' },
@@ -119,12 +120,13 @@ export function uiTools(context: ToolContext): ToolSpec[] {
         if (!messages.length) {
           throw new Error('ui_update needs components, dataModel, or dataPath + value.');
         }
+        let normalized: any[];
         try {
-          for (const message of messages) parseUiMessage(message);
+          normalized = messages.map(message => parseUiMessage(message));
         } catch (error) {
           throw invalid(error);
         }
-        for (const message of messages) context.uiMessage!(sessionId, message);
+        for (const message of normalized) context.uiMessage!(sessionId, message);
         const surface = surfaceExists(context, sessionId, surfaceId);
         return {
           ok: true,
@@ -157,12 +159,13 @@ export function uiTools(context: ToolContext): ToolSpec[] {
           throw new Error(`Unknown surface: ${surfaceId}`);
         }
         const message = { version: MAXXUI_VERSION, deleteSurface: { surfaceId } };
+        let normalized;
         try {
-          parseUiMessage(message);
+          normalized = parseUiMessage(message);
         } catch (error) {
           throw invalid(error);
         }
-        context.uiMessage!(sessionId, message);
+        context.uiMessage!(sessionId, normalized as unknown as Record<string, unknown>);
         return { ok: true, surfaceId, deleted: true };
       },
     }),

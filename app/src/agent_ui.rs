@@ -93,8 +93,20 @@ impl<'a> Renderer<'a> {
                 .fill(self.k.c.layer_03)
                 .border(1.0, self.k.c.border_base);
         }
+        if let Some(title) = component.get("title") {
+            card = card.child(
+                text(self.value_text(Some(title)))
+                    .font(self.k.ty.small_medium)
+                    .color(self.ink())
+                    .wrap(),
+            );
+        }
         if let Some(child) = component.get("child").and_then(Value::as_str) {
             card = card.child(self.component(child, depth + 1));
+        } else if let Some(children) = component.get("children").and_then(Value::as_array) {
+            for child in children.iter().filter_map(Value::as_str) {
+                card = card.child(self.component(child, depth + 1));
+            }
         }
         card
     }
@@ -266,8 +278,15 @@ impl<'a> Renderer<'a> {
     }
 
     fn progress(&self, component: &Value) -> El {
-        let value = self.number(component.get("value")).unwrap_or(0.0);
-        let value = if value > 1.0 { value / 100.0 } else { value } as f32;
+        let raw = self.number(component.get("value")).unwrap_or(0.0);
+        let max = self.number(component.get("max")).unwrap_or(1.0);
+        let value = if max > 1.0 {
+            raw / max
+        } else if raw > 1.0 {
+            raw / 100.0
+        } else {
+            raw
+        } as f32;
         let mut progress = Progress::new(Some(value));
         if let Some(label) = component.get("label") {
             progress = progress.label(self.value_text(Some(label)));
@@ -291,14 +310,27 @@ impl<'a> Renderer<'a> {
         if let Some(title) = component.get("title") {
             callout = callout.child(text(self.value_text(Some(title))).font(self.k.ty.small_medium).color(fg));
         }
-        callout.child(text(self.value_text(component.get("text"))).font(self.k.ty.small).color(fg).wrap())
+        let body = if component.get("text").is_some() {
+            self.value_text(component.get("text"))
+        } else {
+            component.get("child").and_then(Value::as_str)
+                .and_then(|child| self.components.get(child))
+                .map(|child| self.value_text(child.get("text")))
+                .unwrap_or_default()
+        };
+        callout.child(text(body).font(self.k.ty.small).color(fg).wrap())
     }
 
     fn button(&self, id: &str, component: &Value) -> El {
-        let label = component.get("child").and_then(Value::as_str)
-            .and_then(|child| self.components.get(child))
-            .map(|child| self.value_text(child.get("text")))
+        let label = component.get("label")
+            .map(|label| self.value_text(Some(label)))
             .filter(|label| !label.is_empty())
+            .or_else(|| {
+                component.get("child").and_then(Value::as_str)
+                    .and_then(|child| self.components.get(child))
+                    .map(|child| self.value_text(child.get("text")))
+                    .filter(|label| !label.is_empty())
+            })
             .unwrap_or_else(|| "Run".into());
         let variant = match component.get("variant").and_then(Value::as_str) {
             Some("primary") => ButtonVariant::Contrast,

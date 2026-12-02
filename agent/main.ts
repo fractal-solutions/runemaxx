@@ -248,7 +248,7 @@ function systemPrompt(): string {
     'Long-running commands: use process_start for servers/watchers/tunnels. It returns immediately; then use process_list, process_logs, process_wait, process_stop or process_restart. Never use task_run for a command that does not exit.',
     'MCP: tools prefixed mcp_ come from configured MCP servers. Their declared scopes are enforced; mutating calls ask according to the session approval mode. Public binds (0.0.0.0) always ask.',
     'Interactive UI: use ui_render to show a dashboard, comparison, table, form, or status card when the answer is actionable; use ui_update to refresh it and ui_delete when it is no longer useful. Surfaces are allowlisted JSON data only: no HTML, CSS, JavaScript, images, or functions. Keep prose for simple explanations.',
-    `MaxxUI catalog: ${Object.keys(MAXXUI_CATALOG.components).join(', ')}. Every surface needs one component with id "root". Bind values with {"@path":"/key"}; controls declare {"event":{"name":"action_name","context":{...},"userMessage":"..."}}.`,
+    `MaxxUI catalog: ${Object.keys(MAXXUI_CATALOG.components).join(', ')}. Components may be nested; type/kind aliases and common tone/variant names are normalized. Every surface needs one component with id "root". Bind values with {"@path":"/key"}; controls declare {"event":{"name":"action_name","context":{...},"userMessage":"..."}}.`,
     'checkpoint saves or restores a named session snapshot; offer it before risky work.',
     'Destructive commands such as rm -rf, git clean -fdx, force push and unscoped SQL deletes always ask, even in Auto mode.',
   ];

@@ -226,26 +226,26 @@ interface ComponentSpec {
 }
 
 const TONES = new Set(['neutral', 'info', 'success', 'warn', 'danger']);
-const VARIANTS = new Set(['body', 'muted', 'title', 'plain', 'raised', 'primary', 'ghost']);
+const VARIANTS = new Set(['body', 'muted', 'title', 'plain', 'raised', 'primary', 'ghost', 'danger', 'outline']);
 const ALIGNS = new Set(['left', 'center', 'right']);
 
 const COMPONENT_SPECS: Record<string, ComponentSpec> = {
-  Card: { props: { child: 'id', variant: 'variant' }, required: ['child'] },
-  Column: { props: { children: 'id[]', gap: 'number', align: 'align' }, required: ['children'] },
-  Row: { props: { children: 'id[]', gap: 'number', align: 'align' }, required: ['children'] },
+  Card: { props: { child: 'id', children: 'id[]', title: 'text', variant: 'variant', gap: 'number' }, required: [] },
+  Column: { props: { children: 'id[]', gap: 'number', align: 'align' }, required: [] },
+  Row: { props: { children: 'id[]', gap: 'number', align: 'align' }, required: [] },
   Divider: { props: {}, required: [] },
-  Text: { props: { text: 'text', variant: 'variant', wrap: 'bool' }, required: ['text'] },
-  Badge: { props: { text: 'text', tone: 'tone' }, required: ['text'] },
-  Stat: { props: { label: 'text', value: 'value', delta: 'text', tone: 'tone' }, required: ['label', 'value'] },
-  KeyValue: { props: { items: 'items', title: 'text' }, required: ['items'] },
-  Table: { props: { columns: 'columns', rows: 'rows', empty: 'text', title: 'text' }, required: ['columns', 'rows'] },
-  Progress: { props: { value: 'value', label: 'text', showValue: 'bool' }, required: ['value'] },
-  Callout: { props: { tone: 'tone', title: 'text', text: 'text' }, required: ['text'] },
-  Button: { props: { child: 'id', action: 'action', variant: 'variant', disabled: 'bool' }, required: ['child', 'action'] },
-  TextField: { props: { label: 'text', value: 'value', placeholder: 'text', multiline: 'bool', action: 'action' }, required: ['label', 'value'] },
-  Checkbox: { props: { label: 'text', checked: 'value', action: 'action' }, required: ['label', 'checked', 'action'] },
-  Select: { props: { label: 'text', value: 'value', options: 'options', action: 'action' }, required: ['label', 'value', 'options', 'action'] },
-  Slider: { props: { label: 'text', value: 'value', min: 'number', max: 'number', step: 'number', action: 'action' }, required: ['value', 'action'] },
+  Text: { props: { text: 'text', variant: 'variant', wrap: 'bool' }, required: [] },
+  Badge: { props: { text: 'text', tone: 'tone' }, required: [] },
+  Stat: { props: { label: 'text', value: 'value', delta: 'text', tone: 'tone' }, required: [] },
+  KeyValue: { props: { items: 'items', title: 'text' }, required: [] },
+  Table: { props: { columns: 'columns', rows: 'rows', empty: 'text', title: 'text' }, required: [] },
+  Progress: { props: { value: 'value', max: 'number', label: 'text', showValue: 'bool' }, required: [] },
+  Callout: { props: { tone: 'tone', title: 'text', text: 'text', child: 'id' }, required: [] },
+  Button: { props: { child: 'id', label: 'text', action: 'action', variant: 'variant', disabled: 'bool' }, required: [] },
+  TextField: { props: { label: 'text', value: 'value', placeholder: 'text', multiline: 'bool', action: 'action' }, required: [] },
+  Checkbox: { props: { label: 'text', checked: 'value', action: 'action' }, required: [] },
+  Select: { props: { label: 'text', value: 'value', options: 'options', action: 'action' }, required: [] },
+  Slider: { props: { label: 'text', value: 'value', min: 'number', max: 'number', step: 'number', action: 'action' }, required: [] },
 };
 
 /** Catalog summary used by the system prompt once UI tools exist. */
@@ -254,6 +254,569 @@ export const MAXXUI_CATALOG = {
   version: MAXXUI_VERSION,
   components: COMPONENT_SPECS,
 } as const;
+
+type RawComponent = Record<string, unknown>;
+
+const COMPONENT_ALIASES: Record<string, string> = {
+  card: 'Card',
+  panel: 'Card',
+  container: 'Card',
+  surface: 'Card',
+  hero: 'Card',
+  column: 'Column',
+  col: 'Column',
+  stack: 'Column',
+  vstack: 'Column',
+  section: 'Column',
+  group: 'Column',
+  list: 'Column',
+  form: 'Column',
+  grid: 'Column',
+  row: 'Row',
+  hstack: 'Row',
+  divider: 'Divider',
+  separator: 'Divider',
+  text: 'Text',
+  label: 'Text',
+  heading: 'Text',
+  subheading: 'Text',
+  caption: 'Text',
+  paragraph: 'Text',
+  code: 'Text',
+  link: 'Text',
+  icon: 'Text',
+  badge: 'Badge',
+  tag: 'Badge',
+  pill: 'Badge',
+  stat: 'Stat',
+  metric: 'Stat',
+  kpi: 'Stat',
+  keyvalue: 'KeyValue',
+  table: 'Table',
+  datatable: 'Table',
+  progress: 'Progress',
+  progressbar: 'Progress',
+  callout: 'Callout',
+  alert: 'Callout',
+  notice: 'Callout',
+  quote: 'Callout',
+  button: 'Button',
+  btn: 'Button',
+  textfield: 'TextField',
+  input: 'TextField',
+  textinput: 'TextField',
+  checkbox: 'Checkbox',
+  select: 'Select',
+  dropdown: 'Select',
+  slider: 'Slider',
+};
+
+const TONE_ALIASES: Record<string, string> = {
+  neutral: 'neutral',
+  default: 'neutral',
+  none: 'neutral',
+  muted: 'neutral',
+  gray: 'neutral',
+  grey: 'neutral',
+  info: 'info',
+  notice: 'info',
+  information: 'info',
+  blue: 'info',
+  success: 'success',
+  positive: 'success',
+  ok: 'success',
+  pass: 'success',
+  passed: 'success',
+  good: 'success',
+  green: 'success',
+  done: 'success',
+  warn: 'warn',
+  warning: 'warn',
+  attention: 'warn',
+  caution: 'warn',
+  yellow: 'warn',
+  amber: 'warn',
+  danger: 'danger',
+  error: 'danger',
+  negative: 'danger',
+  fail: 'danger',
+  failed: 'danger',
+  critical: 'danger',
+  red: 'danger',
+};
+
+const VARIANT_ALIASES: Record<string, string> = {
+  body: 'body',
+  text: 'body',
+  normal: 'body',
+  paragraph: 'body',
+  muted: 'muted',
+  secondary: 'muted',
+  subtle: 'muted',
+  caption: 'muted',
+  small: 'muted',
+  faint: 'muted',
+  title: 'title',
+  heading: 'title',
+  headline: 'title',
+  h1: 'title',
+  h2: 'title',
+  h3: 'title',
+  h4: 'title',
+  subtitle: 'title',
+  plain: 'plain',
+  flat: 'plain',
+  raised: 'raised',
+  elevated: 'raised',
+  primary: 'primary',
+  filled: 'primary',
+  solid: 'primary',
+  accent: 'primary',
+  contrast: 'primary',
+  cta: 'primary',
+  ghost: 'ghost',
+  tertiary: 'ghost',
+  textbutton: 'ghost',
+  danger: 'danger',
+  destructive: 'danger',
+  error: 'danger',
+  critical: 'danger',
+  red: 'danger',
+  outline: 'outline',
+  bordered: 'outline',
+};
+
+function canonicalComponent(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  if (COMPONENT_SPECS[value]) return value;
+  const key = value.replace(/[\s_-]/g, '').toLowerCase();
+  return COMPONENT_ALIASES[key];
+}
+
+function normalizeTone(value: unknown): string {
+  if (typeof value !== 'string') return 'neutral';
+  return TONE_ALIASES[value.trim().toLowerCase()] ?? 'neutral';
+}
+
+function normalizeVariant(component: string, value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const mapped = VARIANT_ALIASES[value.trim().toLowerCase()];
+  if (mapped) return mapped;
+  if (component === 'Button') return 'outline';
+  if (component === 'Text') return 'body';
+  if (component === 'Card') return 'plain';
+  return undefined;
+}
+
+function normalizeGap(value: unknown): number | undefined {
+  const tokens: Record<string, number> = { none: 0, xs: 2, sm: 4, md: 8, lg: 12, xl: 16, '2xl': 24, '3xl': 32 };
+  if (typeof value === 'string') {
+    const key = value.trim().toLowerCase();
+    if (key in tokens) return tokens[key];
+  }
+  const number = numericValue(value);
+  return number === undefined ? undefined : Math.max(0, Math.min(32, number));
+}
+
+function normalizeAlign(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const key = value.trim().toLowerCase();
+  if (['left', 'start', 'leading'].includes(key)) return 'left';
+  if (['center', 'middle', 'centre'].includes(key)) return 'center';
+  if (['right', 'end', 'trailing'].includes(key)) return 'right';
+  return undefined;
+}
+
+function normalizeBoolean(value: unknown): boolean | undefined {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') return value !== 0;
+  if (typeof value === 'string') {
+    const key = value.trim().toLowerCase();
+    if (['true', 'yes', 'on', '1'].includes(key)) return true;
+    if (['false', 'no', 'off', '0'].includes(key)) return false;
+  }
+  return undefined;
+}
+
+function numericValue(value: unknown): number | undefined {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
+  if (typeof value === 'string') {
+    const parsed = Number(value.replace(/[^0-9.+-]/g, ''));
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+  return undefined;
+}
+
+function textValue(value: unknown): unknown {
+  if (typeof value === 'string' || isBinding(value)) return value;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  return value;
+}
+
+function parseMaybeJson(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  const text = value.trim();
+  if (!text || (text[0] !== '[' && text[0] !== '{')) return value;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return value;
+  }
+}
+
+function normalizeOptions(value: unknown): unknown {
+  if (isBinding(value)) return value;
+  let options: unknown[] = [];
+  if (Array.isArray(value)) options = value;
+  else if (isPlainObject(value)) options = Object.entries(value).map(([key, label]) => ({ value: key, label }));
+  else return value;
+  return options.slice(0, 100).map(option => {
+    if (isPlainObject(option)) {
+      const optionValue = option.value ?? option.id ?? option.key ?? option.label;
+      const label = option.label ?? option.name ?? option.title ?? option.value ?? optionValue ?? '';
+      return { ...option, value: optionValue, label: typeof label === 'string' ? label : String(label) };
+    }
+    return { value: option, label: String(option) };
+  });
+}
+
+function normalizeItems(value: unknown): unknown {
+  if (isBinding(value)) return value;
+  let items: unknown[] = [];
+  if (Array.isArray(value)) items = value;
+  else if (isPlainObject(value)) items = Object.entries(value).map(([label, item]) => ({ label, value: item }));
+  else return value;
+  return items.slice(0, 100).map(item => {
+    if (Array.isArray(item)) {
+      return { label: String(item[0] ?? ''), value: item[1] ?? '' };
+    }
+    if (!isPlainObject(item)) return { label: String(item), value: '' };
+    const label = item.label ?? item.key ?? item.name ?? item.title ?? item.field ?? '';
+    const itemValue = item.value ?? item.text ?? item.amount ?? item.count ?? item.result ?? '';
+    return { ...item, label: typeof label === 'string' ? label : String(label), value: itemValue };
+  });
+}
+
+function normalizeColumns(value: unknown): unknown {
+  let columns: unknown[] = [];
+  if (Array.isArray(value)) columns = value;
+  else if (isPlainObject(value)) columns = Object.entries(value).map(([key, label]) => ({ key, label }));
+  else return value;
+  return columns.slice(0, 20).map((column, index) => {
+    if (isPlainObject(column)) {
+      const key = String(column.key ?? column.field ?? column.id ?? column.name ?? column.label ?? `col${index}`);
+      const label = column.label ?? column.title ?? column.name ?? key;
+      return { ...column, key, label: typeof label === 'string' ? label : String(label) };
+    }
+    return { key: String(column), label: String(column) };
+  });
+}
+
+function normalizeRows(value: unknown): unknown {
+  if (isBinding(value)) return value;
+  if (!Array.isArray(value)) return value;
+  return value.slice(0, MAXXUI_LIMITS.maxListItems);
+}
+
+/**
+ * Models naturally emit nested trees, aliases, and cosmetic strings. Normalize those
+ * into the flat, canonical MaxxUI form instead of failing the whole surface.
+ */
+function normalizeComponents(value: unknown): RawComponent[] {
+  const parsed = parseMaybeJson(value);
+  let rawList: unknown[] = [];
+  if (Array.isArray(parsed)) rawList = parsed;
+  else if (isPlainObject(parsed)) {
+    if (Array.isArray(parsed.components)) rawList = parsed.components;
+    else if (Array.isArray(parsed.children)) rawList = parsed.children;
+    else rawList = Object.values(parsed);
+  }
+
+  const flat: RawComponent[] = [];
+  const used = new Set<string>();
+  let generated = 0;
+
+  const genId = (component: string, parentId: string | undefined, index: number): string => {
+    const base = `${parentId ?? 'node'}_${component.toLowerCase()}_${index}`.replace(/[^A-Za-z0-9_-]/g, '_');
+    let id = (base.match(/^[A-Za-z]/) ? base : `node_${base}`).slice(0, 64);
+    while (used.has(id)) {
+      generated += 1;
+      id = `${base.slice(0, 50)}_${generated}`.replace(/^[^A-Za-z]/, 'n');
+    }
+    used.add(id);
+    return id;
+  };
+
+  const normalizeNode = (raw: unknown, parentId: string | undefined, index: number): string | undefined => {
+    if (typeof raw === 'string') return validId(raw) ? raw : undefined;
+    if (!isPlainObject(raw)) return undefined;
+    const obj: RawComponent = { ...raw };
+    if (isPlainObject(obj.props)) {
+      const props = obj.props as RawComponent;
+      delete obj.props;
+      for (const [key, item] of Object.entries(props)) {
+        if (!(key in obj)) obj[key] = item;
+      }
+    }
+
+    // Unwrap a single-key wrapper such as {"btn": {"type": "Button", ...}}.
+    if (!canonicalComponent(obj.component || obj.type || obj.kind || obj.componentType || obj.widget)
+      && Object.keys(obj).length === 1) {
+      const [key, value] = Object.entries(obj)[0];
+      if (isPlainObject(value)) {
+        const nested: RawComponent = { ...(value as RawComponent) };
+        if (nested.id === undefined && validId(key)) nested.id = key;
+        return normalizeNode(nested, parentId, index);
+      }
+    }
+
+    const typeCandidate = obj.component || obj.type || obj.kind || obj.componentType || obj.widget
+      || (canonicalComponent(obj.name) ? obj.name : undefined);
+    let component = canonicalComponent(typeCandidate);
+    if (!component) {
+      if (obj.children !== undefined) component = 'Column';
+      else if (obj.text !== undefined || obj.title !== undefined) component = 'Text';
+      else if (obj.items !== undefined) component = 'KeyValue';
+      else if (obj.columns !== undefined || obj.rows !== undefined) component = 'Table';
+      else if (obj.options !== undefined) component = 'Select';
+      else if (obj.checked !== undefined) component = 'Checkbox';
+      else if (obj.min !== undefined || obj.max !== undefined || obj.step !== undefined) component = 'Slider';
+      else if (obj.action !== undefined || obj.event !== undefined || obj.label !== undefined) component = 'Button';
+      else if (obj.value !== undefined) component = 'Stat';
+      else if (obj.tone !== undefined) component = 'Callout';
+    }
+    obj.component = component ?? '';
+    for (const key of ['type', 'kind', 'componentType', 'widget']) delete obj[key];
+    if (canonicalComponent(obj.name)) delete obj.name;
+
+    const id = validId(obj.id) ? obj.id : genId(component || 'node', parentId, index);
+    obj.id = id;
+    used.add(id);
+
+    if (obj.tone !== undefined) obj.tone = normalizeTone(obj.tone);
+    if (obj.variant !== undefined) {
+      const variant = normalizeVariant(component ?? '', obj.variant);
+      if (variant) obj.variant = variant;
+      else delete obj.variant;
+    }
+    if (obj.align !== undefined) {
+      const align = normalizeAlign(obj.align);
+      if (align) obj.align = align;
+      else delete obj.align;
+    }
+    if (obj.gap !== undefined) {
+      const gap = normalizeGap(obj.gap);
+      if (gap !== undefined) obj.gap = gap;
+      else delete obj.gap;
+    }
+    for (const key of ['wrap', 'disabled', 'multiline', 'showValue']) {
+      if (obj[key] !== undefined) {
+        const boolean = normalizeBoolean(obj[key]);
+        if (boolean !== undefined) obj[key] = boolean;
+        else delete obj[key];
+      }
+    }
+    for (const key of ['min', 'max', 'step']) {
+      if (obj[key] !== undefined) {
+        const number = numericValue(obj[key]);
+        if (number !== undefined) obj[key] = number;
+        else delete obj[key];
+      }
+    }
+
+    if (component === 'Text') {
+      if (obj.text === undefined && obj.label !== undefined) obj.text = obj.label;
+      if (obj.text === undefined && obj.title !== undefined) obj.text = obj.title;
+      if (obj.text === undefined && typeof obj.children === 'string') obj.text = obj.children;
+      if (obj.text === undefined && Array.isArray(obj.children) && obj.children.every(item => typeof item === 'string')) {
+        obj.text = obj.children.join(' ');
+      }
+      if (obj.text !== undefined) obj.text = textValue(obj.text);
+      delete obj.label;
+      delete obj.title;
+      if (obj.text !== undefined) delete obj.children;
+    }
+
+    if (component === 'Badge') {
+      if (obj.text === undefined && obj.label !== undefined) obj.text = obj.label;
+      if (obj.text !== undefined) obj.text = textValue(obj.text);
+      delete obj.label;
+    }
+    if (component === 'Stat') {
+      if (obj.label === undefined) obj.label = obj.title ?? obj.name;
+      if (obj.value === undefined) obj.value = obj.amount ?? obj.count;
+      delete obj.title;
+      delete obj.name;
+    }
+    if (component === 'Callout' && obj.text === undefined && obj.label !== undefined) {
+      obj.text = obj.label;
+    }
+    if (component === 'Callout') delete obj.label;
+
+    if (component === 'Progress' && obj.value !== undefined) {
+      if (typeof obj.value === 'string' && obj.value.trim().endsWith('%')) {
+        obj.value = numericValue(obj.value) ?? 0;
+        if (obj.max === undefined) obj.max = 100;
+      } else {
+        const number = numericValue(obj.value);
+        if (number !== undefined && !isBinding(obj.value)) obj.value = number;
+      }
+    }
+
+    if (['Button', 'TextField', 'Checkbox', 'Select', 'Slider'].includes(component ?? '')) {
+      if (component === 'Button' && obj.label !== undefined) obj.label = textValue(obj.label);
+      if (obj.action === undefined) {
+        const event = obj.event ?? obj.onClick ?? obj.onPress ?? obj.on_click ?? obj.on_press;
+        if (typeof event === 'string') obj.action = { event: { name: event } };
+        else if (isPlainObject(event)) obj.action = { event };
+      }
+      if (typeof obj.action === 'string') obj.action = { event: { name: obj.action } };
+      if (isPlainObject(obj.action) && typeof obj.action.event === 'string') {
+        obj.action = { event: { name: obj.action.event } };
+      }
+      if (isPlainObject(obj.action) && !('event' in obj.action)) obj.action = { event: obj.action };
+      if (isPlainObject(obj.action) && isPlainObject(obj.action.event)) {
+        const event = obj.action.event;
+        if (event.name === undefined) event.name = event.action ?? event.type ?? event.id;
+        if (event.userMessage === undefined && typeof event.message === 'string') event.userMessage = event.message;
+        delete event.message;
+      }
+      delete obj.event;
+      delete obj.onClick;
+      delete obj.onPress;
+      delete obj.on_click;
+      delete obj.on_press;
+    } else {
+      delete obj.action;
+      delete obj.event;
+      delete obj.onClick;
+      delete obj.onPress;
+      delete obj.on_click;
+      delete obj.on_press;
+    }
+    if (!['Card', 'Column', 'Row'].includes(component ?? '')) delete obj.children;
+    if (!['Card', 'Callout', 'Button'].includes(component ?? '')) delete obj.child;
+
+    // Drop cosmetic properties a model attached to the wrong widget instead of
+    // failing the whole surface for a harmless hint.
+    if (!['Text', 'Button', 'Card'].includes(component ?? '')) delete obj.variant;
+    if (!['Badge', 'Stat', 'Callout'].includes(component ?? '')) delete obj.tone;
+    if (!['Card', 'Column', 'Row'].includes(component ?? '')) delete obj.gap;
+    if (!['Column', 'Row'].includes(component ?? '')) delete obj.align;
+    if (component !== 'Progress') delete obj.showValue;
+    if (component !== 'Text') delete obj.wrap;
+    if (component !== 'Button') delete obj.disabled;
+    if (component !== 'TextField') delete obj.multiline;
+    if (!['Stat', 'TextField', 'Checkbox', 'Select', 'Slider', 'Button', 'Progress'].includes(component ?? '')) delete obj.label;
+    if (!['Card', 'KeyValue', 'Table', 'Callout', 'Stat'].includes(component ?? '')) delete obj.title;
+
+    if (component === 'Checkbox' && obj.checked !== undefined) {
+      const checked = normalizeBoolean(obj.checked);
+      if (checked !== undefined) obj.checked = checked;
+    }
+    if (component === 'KeyValue') {
+      if (obj.items === undefined) obj.items = obj.rows ?? obj.data;
+      delete obj.rows;
+      delete obj.data;
+      if (obj.items !== undefined) obj.items = normalizeItems(obj.items);
+    }
+    if (component === 'Select') {
+      if (obj.options === undefined) obj.options = obj.choices;
+      delete obj.choices;
+      if (obj.options !== undefined) obj.options = normalizeOptions(obj.options);
+    }
+    if (component === 'Table') {
+      if (obj.columns === undefined) obj.columns = obj.headers ?? obj.header;
+      if (obj.rows === undefined) obj.rows = obj.data ?? obj.items;
+      delete obj.headers;
+      delete obj.header;
+      delete obj.data;
+      delete obj.items;
+      if (obj.columns !== undefined) obj.columns = normalizeColumns(obj.columns);
+      if (obj.rows !== undefined) obj.rows = normalizeRows(obj.rows);
+      if (Array.isArray(obj.columns) && obj.columns.length === 0 && Array.isArray(obj.rows)) {
+        const first = obj.rows.find(isPlainObject);
+        if (first) obj.columns = Object.keys(first).map(key => ({ key, label: key }));
+      }
+      if (Array.isArray(obj.columns) && Array.isArray(obj.rows) && obj.rows.every(Array.isArray)) {
+        const columns = obj.columns as RawComponent[];
+        obj.rows = obj.rows.map(row => Object.fromEntries(columns.map((column, columnIndex) => [column.key, row[columnIndex]])));
+      }
+    }
+
+    flat.push(obj);
+
+    if (obj.child !== undefined) {
+      if (typeof obj.child === 'string') {
+        if (!validId(obj.child)) delete obj.child;
+      } else if (isPlainObject(obj.child)) {
+        const childId = normalizeNode(obj.child, id, 0);
+        if (childId) obj.child = childId;
+        else delete obj.child;
+      } else if (Array.isArray(obj.child) && obj.child.length > 0) {
+        const first = obj.child[0];
+        if (typeof first === 'string' && validId(first)) obj.child = first;
+        else if (isPlainObject(first)) {
+          const childId = normalizeNode(first, id, 0);
+          if (childId) obj.child = childId;
+          else delete obj.child;
+        } else delete obj.child;
+      } else {
+        delete obj.child;
+      }
+    }
+
+    if (obj.children !== undefined) {
+      let children: unknown[] = [];
+      if (Array.isArray(obj.children)) children = obj.children;
+      else if (isPlainObject(obj.children)) children = Object.values(obj.children);
+      else if (typeof obj.children === 'string') children = [obj.children];
+      const ids: string[] = [];
+      children.forEach((child, childIndex) => {
+        if (typeof child === 'string') {
+          if (validId(child)) ids.push(child);
+        } else if (isPlainObject(child)) {
+          const childId = normalizeNode(child, id, childIndex);
+          if (childId) ids.push(childId);
+        }
+      });
+      obj.children = ids;
+    }
+
+    return id;
+  };
+
+  rawList.forEach((raw, index) => normalizeNode(raw, undefined, index));
+
+  // Drop dangling references so one missing nested node does not discard the
+  // whole surface. The agent can repair it with ui_update on the next step.
+  const ids = new Set(flat.map(component => component.id));
+  for (const component of flat) {
+    if (typeof component.child === 'string' && !ids.has(component.child)) delete component.child;
+    if (Array.isArray(component.children)) {
+      component.children = component.children.filter(child => typeof child === 'string' && ids.has(child));
+    }
+  }
+
+  const referenced = new Set<string>();
+  for (const component of flat) {
+    if (typeof component.child === 'string') referenced.add(component.child);
+    if (Array.isArray(component.children)) {
+      for (const child of component.children) {
+        if (typeof child === 'string') referenced.add(child);
+      }
+    }
+  }
+  if (!flat.some(component => component.id === 'root')) {
+    const roots = flat.filter(component => !referenced.has(String(component.id)));
+    if (roots.length === 1) {
+      roots[0].id = 'root';
+    } else if (roots.length > 1) {
+      flat.unshift({ id: 'root', component: 'Column', children: roots.map(component => component.id), gap: 8 });
+    }
+  }
+  return flat;
+}
 
 function validateActionSpec(value: unknown, path: string, errors: ErrorList): void {
   if (!isPlainObject(value)) {
@@ -342,13 +905,15 @@ function validateColumns(value: unknown, path: string, errors: ErrorList): void 
     fail(errors, path, 'columns must be an array');
     return;
   }
-  if (value.length === 0 || value.length > 20) fail(errors, path, 'table needs 1-20 columns');
+  if (value.length > 20) fail(errors, path, 'table has too many columns');
   value.forEach((column, index) => {
     if (!isPlainObject(column)) {
       fail(errors, `${path}/${index}`, 'column must be an object');
       return;
     }
-    if (!validId(column.key)) fail(errors, `${path}/${index}/key`, 'column key is invalid');
+    if (typeof column.key !== 'string' || !column.key.trim() || column.key.length > 64) {
+      fail(errors, `${path}/${index}/key`, 'column key is invalid');
+    }
     if (typeof column.label !== 'string' || column.label.length > 200) {
       fail(errors, `${path}/${index}/label`, 'column label is invalid');
     }
@@ -377,8 +942,8 @@ function validateProp(value: unknown, kind: PropKind, path: string, errors: Erro
       if (!validId(value)) fail(errors, path, 'component id is invalid');
       break;
     case 'id[]':
-      if (!Array.isArray(value) || value.length === 0) {
-        fail(errors, path, 'expected a non-empty array of component ids');
+      if (!Array.isArray(value)) {
+        fail(errors, path, 'expected an array of component ids');
       } else {
         value.forEach((id, index) => {
           if (!validId(id)) fail(errors, `${path}/${index}`, 'component id is invalid');
@@ -445,7 +1010,11 @@ function validateComponents(value: unknown, path: string, errors: ErrorList): Ui
       fail(errors, `${at}/id`, 'component id is invalid');
       return;
     }
-    if (typeof raw.component !== 'string' || !COMPONENT_SPECS[raw.component]) {
+    if (typeof raw.component !== 'string' || !raw.component.trim()) {
+      fail(errors, `${at}/component`, 'component type is missing (use component or type)');
+      return;
+    }
+    if (!COMPONENT_SPECS[raw.component]) {
       fail(errors, `${at}/component`, `unknown component: ${String(raw.component)}`);
       return;
     }
@@ -459,10 +1028,9 @@ function validateComponents(value: unknown, path: string, errors: ErrorList): Ui
     }
     for (const [key, prop] of Object.entries(raw)) {
       if (key === 'id' || key === 'component') continue;
-      if (!(key in spec.props)) {
-        fail(errors, `${at}/${key}`, `unknown ${raw.component} property: ${key}`);
-        continue;
-      }
+      // Unknown properties are inert: the renderer never executes data. Ignore
+      // them so one stray icon/tooltip hint does not discard a whole surface.
+      if (!(key in spec.props)) continue;
       validateProp(prop, spec.props[key], `${at}/${key}`, errors);
     }
     const component = raw as UiComponent;
@@ -508,10 +1076,6 @@ function validateComponents(value: unknown, path: string, errors: ErrorList): Ui
     visited.add(id);
   };
   if (root) visit('root', 1, path);
-  if (root && visited.size !== components.length) {
-    const hidden = components.map(component => component.id).filter(id => !visited.has(id));
-    fail(errors, path, `unreachable components: ${hidden.join(', ')}`);
-  }
   return components;
 }
 
@@ -587,7 +1151,7 @@ export function parseUiMessage(input: unknown): UiMessage {
 
   if (key === 'createSurface') {
     const surfaceId = validateSurfaceId(body.surfaceId, '/createSurface/surfaceId', errors);
-    if (body.catalogId !== MAXXUI_CATALOG_ID) {
+    if (body.catalogId !== undefined && body.catalogId !== MAXXUI_CATALOG_ID) {
       fail(errors, '/createSurface/catalogId', `catalogId must be ${MAXXUI_CATALOG_ID}`);
     }
     let title = 'Interactive result';
@@ -598,9 +1162,10 @@ export function parseUiMessage(input: unknown): UiMessage {
         title = body.title;
       }
     }
-    const components = validateComponents(body.components, '/createSurface/components', errors);
-    const dataModel = 'dataModel' in body
-      ? validateDataObject(body.dataModel, '/createSurface/dataModel', errors)
+    const components = validateComponents(normalizeComponents(body.components), '/createSurface/components', errors);
+    const rawData = body.dataModel ?? body.data;
+    const dataModel = rawData !== undefined
+      ? validateDataObject(parseMaybeJson(rawData), '/createSurface/dataModel', errors)
       : {};
     if (errors.length) throw new UiValidationError(errors);
     return {
@@ -617,20 +1182,21 @@ export function parseUiMessage(input: unknown): UiMessage {
 
   if (key === 'updateComponents') {
     const surfaceId = validateSurfaceId(body.surfaceId, '/updateComponents/surfaceId', errors);
-    const components = validateComponents(body.components, '/updateComponents/components', errors);
+    const components = validateComponents(normalizeComponents(body.components), '/updateComponents/components', errors);
     if (errors.length) throw new UiValidationError(errors);
     return { version: MAXXUI_VERSION, updateComponents: { surfaceId, components: scrubDeep(components) } };
   }
 
   if (key === 'updateDataModel') {
     const surfaceId = validateSurfaceId(body.surfaceId, '/updateDataModel/surfaceId', errors);
-    const hasData = 'data' in body;
+    const rawData = body.data ?? body.dataModel;
+    const hasData = rawData !== undefined;
     const hasPath = 'path' in body;
     if (hasData === hasPath) {
       fail(errors, '/updateDataModel', 'provide either data or path + value');
     }
     if (hasData) {
-      const data = validateDataObject(body.data, '/updateDataModel/data', errors);
+      const data = validateDataObject(parseMaybeJson(rawData), '/updateDataModel/data', errors);
       if (errors.length) throw new UiValidationError(errors);
       return { version: MAXXUI_VERSION, updateDataModel: { surfaceId, data: scrubDeep(data) } };
     }
