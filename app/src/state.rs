@@ -340,6 +340,8 @@ pub struct State {
     pub surface_edits: HashMap<String, TextEdit>,
     /// Locally selected MaxxUI tab, keyed by surface/component.
     pub surface_tabs: HashMap<String, String>,
+    /// Local MaxxUI values for sliders, displays and keypads.
+    pub surface_values: HashMap<String, String>,
     pub api_key_edit: TextEdit,
     pub key_saving: bool,
     pub new_project_edit: TextEdit,
@@ -432,6 +434,7 @@ impl Default for State {
             draft: TextEdit::new(""),
             surface_edits: HashMap::new(),
             surface_tabs: HashMap::new(),
+            surface_values: HashMap::new(),
             api_key_edit: TextEdit::new(""),
             key_saving: false,
             new_project_edit: TextEdit::new(""),
@@ -1001,6 +1004,7 @@ fn apply_ui_message(state: &mut State, params: &Value) -> bool {
         let prefix = format!("{surface_id}:");
         state.surface_edits.retain(|key, _| !key.starts_with(&prefix));
         state.surface_tabs.retain(|key, _| !key.starts_with(&prefix));
+        state.surface_values.retain(|key, _| !key.starts_with(&prefix));
         state.status = "Interactive result closed".into();
         return true;
     }
@@ -1308,6 +1312,7 @@ pub fn select_session(state: &mut State, id: String) {
     state.messages.clear();
     state.surface_edits.clear();
     state.surface_tabs.clear();
+    state.surface_values.clear();
     state.diff = None;
     // Retry belongs to one session; never carry it into another.
     state.can_retry = false;
@@ -1325,6 +1330,7 @@ pub fn delete_session(state: &mut State, id: String) {
         state.messages.clear();
         state.surface_edits.clear();
         state.surface_tabs.clear();
+        state.surface_values.clear();
         state.diff = None;
         state.can_retry = false;
         state.phase = TurnPhase::Idle;
@@ -1978,6 +1984,53 @@ pub fn seed_ui(state: &mut State) {
             "updatedAt": 0
         })),
         ..ChatMessage::new("ui-demo".into(), Role::Assistant)
+    });
+}
+
+/// Snapshot scene for local keypads, displays and a slider.
+pub fn seed_ui_calc(state: &mut State) {
+    seed_chat(state);
+    state.show_splash = false;
+    state.show_project_picker = false;
+    state.status = "Input lab · MaxxUI".into();
+    state.messages.push(ChatMessage {
+        id: "ui-calc".into(),
+        role: Role::Assistant,
+        text: "Local inputs stay in the surface; only an explicit submit reaches me.".into(),
+        ui: Some(json!({
+            "surfaceId": "ui-calc",
+            "catalogId": "maxx://catalogs/maxxui/v1/catalog.json",
+            "title": "Input lab",
+            "revision": 1,
+            "components": [
+                { "id": "root", "component": "Card", "child": "body" },
+                { "id": "body", "component": "Column", "children": ["tabs", "volume_display", "volume"], "gap": 10 },
+                { "id": "tabs", "component": "Tabs", "title": "Input mode", "value": "calc", "items": [
+                    { "label": "Calculator", "value": "calc", "child": "panel_calc" },
+                    { "label": "Number", "value": "number", "child": "panel_number" },
+                    { "label": "Letters", "value": "letters", "child": "panel_letters" },
+                    { "label": "Direction", "value": "direction", "child": "panel_direction" }
+                ] },
+                { "id": "panel_calc", "component": "Column", "children": ["calc_display", "calc_pad"] },
+                { "id": "calc_display", "component": "Display", "label": "Calculator", "value": { "@path": "/calc" }, "placeholder": "0" },
+                { "id": "calc_pad", "component": "Keypad", "mode": "calculator", "value": { "@path": "/calc" }, "action": { "event": { "name": "submit_calc", "context": { "field": "calc" }, "userMessage": "Submit the calculator value" } } },
+                { "id": "panel_number", "component": "Column", "children": ["number_display", "number_pad"] },
+                { "id": "number_display", "component": "Display", "label": "Number pad", "value": { "@path": "/number" }, "placeholder": "0" },
+                { "id": "number_pad", "component": "Keypad", "mode": "number", "value": { "@path": "/number" }, "action": { "event": { "name": "submit_number", "context": { "field": "number" }, "userMessage": "Submit the number" } } },
+                { "id": "panel_letters", "component": "Column", "children": ["letters_display", "letters_pad"] },
+                { "id": "letters_display", "component": "Display", "label": "Letter pad", "value": { "@path": "/letters" }, "placeholder": "Type here" },
+                { "id": "letters_pad", "component": "Keypad", "mode": "letters", "value": { "@path": "/letters" }, "action": { "event": { "name": "submit_text", "context": { "field": "letters" }, "userMessage": "Submit the typed text" } } },
+                { "id": "panel_direction", "component": "Column", "children": ["direction_display", "direction_pad"] },
+                { "id": "direction_display", "component": "Display", "label": "Direction pad", "value": { "@path": "/direction" }, "placeholder": "Press a direction" },
+                { "id": "direction_pad", "component": "Keypad", "mode": "direction", "value": { "@path": "/direction" } },
+                { "id": "volume_display", "component": "Display", "label": "Volume", "value": { "@path": "/volume" }, "prefix": "" },
+                { "id": "volume", "component": "Slider", "label": "Drag to set volume", "value": { "@path": "/volume" }, "min": 0, "max": 100, "step": 1 }
+            ],
+            "data": { "calc": "", "number": "", "letters": "", "direction": "", "volume": 40 },
+            "createdAt": 0,
+            "updatedAt": 0
+        })),
+        ..ChatMessage::new("ui-calc".into(), Role::Assistant)
     });
 }
 

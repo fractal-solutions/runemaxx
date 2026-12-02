@@ -12,7 +12,7 @@ use rune::{AppSpec, ImageCache, Waker};
 use serde_json::json;
 use state::{
     push_diagnostic, seed_approval, seed_chat, seed_controls, seed_delete, seed_diff,
-    seed_processes, seed_ui, ChatMessage, Role, State, TurnPhase,
+    seed_processes, seed_ui, seed_ui_calc, ChatMessage, Role, State, TurnPhase,
 };
 
 /// One asset for the in-app mark and the window/taskbar icon.
@@ -75,6 +75,7 @@ fn spec() -> AppSpec<State> {
             ("delete", seed_delete as fn(&mut State)),
             ("diff", seed_diff as fn(&mut State)),
             ("ui", seed_ui as fn(&mut State)),
+            ("ui-calc", seed_ui_calc as fn(&mut State)),
         ],
         setup: Some(setup_logo),
         ..AppSpec::new("Maxx · Agentic Studio", (1180.0, 760.0), State::default, view::view)

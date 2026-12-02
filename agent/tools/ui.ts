@@ -4,7 +4,7 @@ import { errorMessage } from '../protocol';
 import type { ToolContext } from '../tool_support';
 import { MAXXUI_CATALOG_ID, MAXXUI_VERSION, UiValidationError, parseUiMessage } from '../ui';
 
-const COMPONENT_HINT = 'Card, Column, Row, Divider, Text, Badge, Stat, KeyValue, Table, Progress, Callout, Chart (line/area/bar/column/donut/sparkline), Tabs, Button, TextField, Checkbox, Select, Slider';
+const COMPONENT_HINT = 'Card, Column, Row, Divider, Text, Badge, Stat, KeyValue, Table, Progress, Callout, Chart (line/area/bar/column/donut/sparkline), Tabs, Display, Keypad (number/calculator/letters/direction), Button, TextField, Checkbox, Select, Slider';
 
 function invalid(error: unknown): Error {
   if (error instanceof UiValidationError) {
@@ -29,7 +29,7 @@ export function uiTools(context: ToolContext): ToolSpec[] {
   return [
     new ToolSpec({
       name: 'ui_render',
-      description: `Render an inline, interactive MaxxUI surface (dashboard, table, form or status card) in the transcript. Components: ${COMPONENT_HINT}. Components may be nested or flat; each needs an id and component (type/kind are accepted and normalized). Use one root component with id "root" or let Maxx wrap the top-level components. Bind values with {"@path":"/key"} into dataModel. Buttons and inputs use {"event":{"name":"action_name","context":{...},"userMessage":"..."}} or a top-level label + action. No HTML, CSS, JavaScript, images, or functions. Tabs items may carry a \"child\" panel id so switching is local; omit the Tabs action when panels exist. Example: [{"id":"root","component":"Card","children":[{"id":"title","component":"Text","text":"Verification"},{"id":"trend","component":"Chart","chartType":"area","labels":["Mon","Tue","Wed"],"values":[12,19,15],"height":160},{"id":"run","component":"Button","label":"Run again","action":{"event":{"name":"run_checks"}}}]}]`,
+      description: `Render an inline, interactive MaxxUI surface in the transcript. Use this proactively for procedures, checklists, comparisons, dashboards, data tables, forms, calculators, keypads, and multi-step controls; do not wait for the user to ask for a surface. Components: ${COMPONENT_HINT}. Components may be nested or flat; each needs an id and component (type/kind are accepted and normalized). Use one root component with id "root" or let Maxx wrap the top-level components. Bind values with {"@path":"/key"} into dataModel. Buttons and inputs use {"event":{"name":"action_name","context":{...},"userMessage":"..."}} or a top-level label + action. No HTML, CSS, JavaScript, images, or functions. Tabs items may carry a \"child\" panel id so switching is local; omit the Tabs action when panels exist. Calculator example: [{"id":"display","component":"Display","value":{"@path":"/calc"}},{"id":"pad","component":"Keypad","mode":"calculator","value":{"@path":"/calc"},"action":{"event":{"name":"submit_calc"}}}]. Dashboard example: [{"id":"root","component":"Card","children":[{"id":"title","component":"Text","text":"Verification"},{"id":"trend","component":"Chart","chartType":"area","labels":["Mon","Tue","Wed"],"values":[12,19,15],"height":160},{"id":"run","component":"Button","label":"Run again","action":{"event":{"name":"run_checks"}}}]}]`,
       parameters: {
         type: 'object',
         properties: {

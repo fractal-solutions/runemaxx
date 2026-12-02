@@ -141,7 +141,9 @@ ChatMessage {
 
 The agent records `ui.message` events in `Session.display`, so `session.get` replays surfaces exactly as the user last saw them. `updateComponents` and `updateDataModel` are applied to the visible surface in place, so the transcript does not reload or jump to the bottom while a dashboard is open. A UI action is recorded as a user-visible action turn (or a steer entry if a turn is already running) and never re-fires during replay. Tabs panels switch locally and do not send an action unless the item has no panel and the Tabs component declares one.
 
-Components referenced by a Tabs item's `child` render only through the selected tab, even if a model also lists them elsewhere in the tree. The toolbar `UI` button and the floating `MaxxUI` shortcut open the newest surface in the inspector so it stays available while the transcript scrolls.
+Components referenced by a Tabs item's `child` render only through the selected tab, even if a model also lists them elsewhere in the tree. The toolbar `UI` button and the `MaxxUI` chip beside the composer open the newest surface in the inspector so it stays available while the transcript scrolls.
+
+`Display` and `Keypad` share the same `value` binding path (`{"@path":"/calc"}`). Digits, operators, backspace, letters, and directions update a local value map and rebuild only the surface; the agent receives nothing until the pad's `Enter`/submit action. Sliders use the same local value map, so dragging is immediate and does not snap back to the old data model.
 
 The renderer keeps a per-session surface map keyed by `surfaceId`; updates mutate the map and bump the revision.
 
@@ -169,6 +171,8 @@ Mapping for v0:
 | `Callout` | tinted card with info/warn/error tone |
 | `Chart` | native `canvas(Shape)` line, area, bar, column, donut/pie, sparkline |
 | `Tabs` | choice row; switches to the selected item's `child` panel locally, or sends `ui.action` when no panel exists |
+| `Display` | local readout for keypads, sliders, and text fields |
+| `Keypad` | local calculator, number, letter, and direction pads; shares a value binding with `Display` |
 | `Button` | `rune_kit::Button`; sends `ui.action` |
 | `TextField` | `TextInput` / `TextArea` with local edit state |
 | `Checkbox` | `rune_kit::Checkbox` |

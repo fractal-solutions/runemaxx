@@ -76,6 +76,8 @@ impl<'a> Renderer<'a> {
             "Callout" => self.callout(component),
             "Chart" => self.chart(component),
             "Tabs" => self.tabs(id, component, depth),
+            "Display" => self.display(id, component),
+            "Keypad" => self.keypad(id, component),
             "Button" => self.button(id, component),
             "TextField" => self.text_field(id, component),
             "Checkbox" => self.checkbox(id, component),
@@ -172,7 +174,7 @@ impl<'a> Renderer<'a> {
     /// Text-like children share the row; buttons and compact controls keep their width.
     fn row_item(&self, id: &str, depth: usize) -> El {
         let flexible = self.components.get(id).and_then(|c| c.get("component")).and_then(Value::as_str)
-            .is_some_and(|kind| matches!(kind, "Text" | "Stat" | "KeyValue" | "Table" | "Progress" | "Callout" | "Chart" | "Tabs" | "TextField"));
+            .is_some_and(|kind| matches!(kind, "Text" | "Stat" | "KeyValue" | "Table" | "Progress" | "Callout" | "Chart" | "Tabs" | "Display" | "Keypad" | "TextField"));
         if flexible {
             col().grow(1.0).min_w(0.0).child(self.component(id, depth))
         } else {
@@ -855,29 +857,197 @@ impl<'a> Renderer<'a> {
         group.child(options)
     }
 
+    fn display(&self, id: &str, component: &Value) -> El {
+        let key = self.value_key(id, component);
+        let display_value = self.local_value(&key)
+            .or_else(|| {
+                let value = self.value_text(component.get("value"));
+                (!value.is_empty()).then_some(value)
+            })
+            .unwrap_or_default();
+        let placeholder = self.value_text(component.get("placeholder"));
+        let label = self.value_text(component.get("label"));
+        let prefix = self.value_text(component.get("prefix"));
+        let (bg, fg, border) = component.get("tone").and_then(Value::as_str)
+            .map(|tone| self.tone(tone))
+            .unwrap_or((self.k.c.layer_03, self.ink(), self.k.c.border_base));
+        let empty = display_value.is_empty();
+        let shown = if empty { placeholder } else { display_value };
+        let mut panel = col()
+            .w_full()
+            .min_w(0.0)
+            .gap(3.0)
+            .padding(10.0)
+            .radius(8.0)
+            .fill(bg)
+            .border(1.0, border);
+        if !label.is_empty() {
+            panel = panel.child(text(label).font(self.label_font()).color(self.dim()));
+        }
+        let mut line = row().w_full().min_w(0.0).gap(6.0).items_center();
+        if !prefix.is_empty() {
+            line = line.child(text(prefix).font(self.k.ty.body).color(self.soft()));
+        }
+        line = line.child(
+            text(shown)
+                .font(TextStyle { size: 24.0, line_height: 30.0, ..self.k.ty.mono })
+                .color(if empty { self.dim() } else { fg })
+                .w_full()
+                .min_w(0.0)
+                .wrap(),
+        );
+        panel.child(line)
+    }
+
+    fn keypad(&self, id: &str, component: &Value) -> El {
+        let key = self.value_key(id, component);
+        let initial = self.local_value(&key)
+            .or_else(|| {
+                let value = self.value_text(component.get("value"));
+                (!value.is_empty()).then_some(value)
+            })
+            .unwrap_or_default();
+        let mode = component.get("mode").and_then(Value::as_str).unwrap_or("number").to_owned();
+        let action = self.action_for(id, component);
+        let rows = self.keypad_rows(component, &mode);
+        let mut grid = col().w_full().min_w(0.0).gap(6.0);
+        for (row_index, keys) in rows.iter().enumerate() {
+            let mut line = row().w_full().min_w(0.0).gap(6.0).items_center();
+            for (column_index, (label, value)) in keys.iter().enumerate() {
+                let value_key = value.clone();
+                let slot = key.clone();
+                let initial = initial.clone();
+                let mode = mode.clone();
+                let action = action.clone();
+                let variant = if matches!(value.as_str(), "=" | "Enter" | "enter" | "Submit" | "submit") {
+                    ButtonVariant::Contrast
+                } else if matches!(value.as_str(), "C" | "Backspace" | "⌫") {
+                    ButtonVariant::Ghost
+                } else {
+                    ButtonVariant::Outline
+                };
+                let button = Button::new(label.clone())
+                    .control_size(ControlSize::Small)
+                    .variant(variant)
+                    .on_press(move |s: &mut State| {
+                        let current = s.surface_values.get(&slot).cloned().unwrap_or_else(|| initial.clone());
+                        let next = keypad_next(&mode, &value_key, &current);
+                        s.surface_values.insert(slot.clone(), next.clone());
+                        if matches!(value_key.as_str(), "Enter" | "enter" | "Submit" | "submit") {
+                            if let Some(action) = action.clone() {
+                                let mut action = action;
+                                if action.get("context").is_some_and(Value::is_object) {
+                                    action["context"]["value"] = json!(next);
+                                }
+                                send_ui_action(s, action);
+                            }
+                        }
+                    })
+                    .build(self.k)
+                    .w_full()
+                    .key(format!("ui-key-{}-{id}-{row_index}-{column_index}", self.surface_id));
+                line = line.child(col().grow(1.0).min_w(0.0).child(button));
+            }
+            grid = grid.child(line);
+        }
+        let mut body = col().w_full().min_w(0.0).gap(6.0);
+        let title = self.value_text(component.get("title"));
+        if !title.is_empty() {
+            body = body.child(text(title).font(self.k.ty.small_medium).color(self.ink()));
+        }
+        let label = self.value_text(component.get("label"));
+        if !label.is_empty() {
+            body = body.child(text(label).font(self.label_font()).color(self.dim()));
+        }
+        body.child(grid)
+    }
+
+    fn keypad_rows(&self, component: &Value, mode: &str) -> Vec<Vec<(String, String)>> {
+        let custom = self.resolve(component.get("keys")).and_then(Value::as_array);
+        if let Some(keys) = custom {
+            let columns = component.get("columns").and_then(Value::as_u64).unwrap_or(4).clamp(1, 8) as usize;
+            let pairs: Vec<(String, String)> = keys.iter().map(|item| {
+                let label = self.value_text(item.get("label"));
+                let value = item.get("value").map(|value| self.value_text(Some(value))).unwrap_or_else(|| label.clone());
+                (label, if value.is_empty() { "".into() } else { value })
+            }).collect();
+            let mut rows = Vec::new();
+            for chunk in pairs.chunks(columns) {
+                rows.push(chunk.to_vec());
+            }
+            return rows;
+        }
+        let pair = |label: &str, value: &str| (label.to_owned(), value.to_owned());
+        match mode {
+            "calculator" => vec![
+                vec![pair("7", "7"), pair("8", "8"), pair("9", "9"), pair("÷", "/")],
+                vec![pair("4", "4"), pair("5", "5"), pair("6", "6"), pair("×", "*")],
+                vec![pair("1", "1"), pair("2", "2"), pair("3", "3"), pair("−", "-")],
+                vec![pair("0", "0"), pair(".", "."), pair("=", "="), pair("+", "+")],
+                vec![pair("C", "C"), pair("⌫", "Backspace")],
+            ],
+            "letters" => vec![
+                vec![pair("Q", "q"), pair("W", "w"), pair("E", "e"), pair("R", "r"), pair("T", "t")],
+                vec![pair("Y", "y"), pair("U", "u"), pair("I", "i"), pair("O", "o"), pair("P", "p")],
+                vec![pair("A", "a"), pair("S", "s"), pair("D", "d"), pair("F", "f"), pair("G", "g")],
+                vec![pair("H", "h"), pair("J", "j"), pair("K", "k"), pair("L", "l"), pair("⌫", "Backspace")],
+                vec![pair("Z", "z"), pair("X", "x"), pair("C", "c"), pair("V", "v"), pair("B", "b")],
+                vec![pair("N", "n"), pair("M", "m"), pair("Space", "Space"), pair("Clear", "C"), pair("Enter", "Enter")],
+            ],
+            "direction" => vec![
+                vec![pair("↑", "up")],
+                vec![pair("←", "left"), pair("↓", "down"), pair("→", "right")],
+                vec![pair("Enter", "Enter"), pair("Clear", "C")],
+            ],
+            _ => vec![
+                vec![pair("7", "7"), pair("8", "8"), pair("9", "9"), pair("⌫", "Backspace")],
+                vec![pair("4", "4"), pair("5", "5"), pair("6", "6"), pair("C", "C")],
+                vec![pair("1", "1"), pair("2", "2"), pair("3", "3"), pair(".", ".")],
+                vec![pair("0", "0"), pair("Enter", "Enter")],
+            ],
+        }
+    }
+
     fn slider(&self, id: &str, component: &Value) -> El {
-        let value = self.number(component.get("value")).unwrap_or(0.0) as f32;
+        let local_key = self.value_key(id, component);
+        let value = self.local_value(&local_key)
+            .and_then(|value| value.parse::<f32>().ok())
+            .unwrap_or_else(|| self.number(component.get("value")).unwrap_or(0.0) as f32);
         let min = self.number(component.get("min")).unwrap_or(0.0) as f32;
         let max = self.number(component.get("max")).unwrap_or(100.0) as f32;
         let step = self.number(component.get("step")).unwrap_or(1.0) as f32;
         let label = self.value_text(component.get("label"));
-        let mut slider = Slider::new(format!("{}:{}:{}", self.surface_id, id, self.revision), value)
+        let action = self.action_for(id, component);
+        Slider::new(format!("{}:{}:{}", self.surface_id, id, self.revision), value)
             .range(min..=max)
             .step(step)
-            .label(label);
-        if let Some(action) = self.action_for(id, component) {
-            slider = slider.on_change(move |s: &mut State, value: f32, done: bool| {
+            .label(label)
+            .on_change(move |s: &mut State, value: f32, done: bool| {
+                s.surface_values.insert(local_key.clone(), format_number(f64::from(value)));
                 if !done {
                     return;
                 }
-                let mut action = action.clone();
-                if action.get("context").is_some_and(Value::is_object) {
-                    action["context"]["value"] = json!(value);
+                if let Some(action) = action.clone() {
+                    let mut action = action;
+                    if action.get("context").is_some_and(Value::is_object) {
+                        action["context"]["value"] = json!(value);
+                    }
+                    send_ui_action(s, action);
                 }
-                send_ui_action(s, action);
-            });
+            })
+            .build(self.k)
+    }
+
+    fn value_key(&self, id: &str, component: &Value) -> String {
+        if let Some(path) = component.get("value").and_then(|value| value.get("@path")).and_then(Value::as_str) {
+            format!("{}:{}", self.surface_id, path)
+        } else {
+            format!("{}:{}", self.surface_id, id)
         }
-        slider.build(self.k)
+    }
+
+    fn local_value(&self, key: &str) -> Option<String> {
+        self.state.surface_values.get(key).cloned()
     }
 
     fn action_for(&self, id: &str, component: &Value) -> Option<Value> {
@@ -947,6 +1117,128 @@ impl<'a> Renderer<'a> {
             _ => return (self.k.c.layer_03, self.k.c.text_muted, self.k.c.border_base),
         };
         (colors.bg, colors.fg, colors.border)
+    }
+}
+
+fn keypad_next(mode: &str, key: &str, current: &str) -> String {
+    match key {
+        "C" | "clear" => String::new(),
+        "Backspace" | "⌫" => {
+            let mut chars: Vec<char> = current.chars().collect();
+            chars.pop();
+            chars.into_iter().collect()
+        }
+        "Space" => format!("{current} "),
+        "Enter" | "enter" | "Submit" | "submit" => current.to_owned(),
+        "=" if mode == "calculator" => eval_expression(current).map(format_number).unwrap_or_else(|| "Error".into()),
+        _ if mode == "direction" => key.to_owned(),
+        _ if current == "Error" => key.to_owned(),
+        _ => format!("{current}{key}"),
+    }
+}
+
+fn eval_expression(input: &str) -> Option<f64> {
+    let normalized = input.replace('×', "*").replace('÷', "/").replace('−', "-");
+    let mut parser = ExprParser { bytes: normalized.as_bytes(), pos: 0 };
+    let value = parser.expression()?;
+    parser.skip();
+    (parser.pos == parser.bytes.len()).then_some(value)
+}
+
+struct ExprParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> ExprParser<'a> {
+    fn skip(&mut self) {
+        while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
+            self.pos += 1;
+        }
+    }
+
+    fn peek(&mut self) -> Option<u8> {
+        self.skip();
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn expression(&mut self) -> Option<f64> {
+        let mut value = self.term()?;
+        loop {
+            match self.peek() {
+                Some(b'+') => {
+                    self.pos += 1;
+                    value += self.term()?;
+                }
+                Some(b'-') => {
+                    self.pos += 1;
+                    value -= self.term()?;
+                }
+                _ => break,
+            }
+        }
+        Some(value)
+    }
+
+    fn term(&mut self) -> Option<f64> {
+        let mut value = self.factor()?;
+        loop {
+            match self.peek() {
+                Some(b'*') => {
+                    self.pos += 1;
+                    value *= self.factor()?;
+                }
+                Some(b'/') => {
+                    self.pos += 1;
+                    let divisor = self.factor()?;
+                    if divisor == 0.0 {
+                        return None;
+                    }
+                    value /= divisor;
+                }
+                _ => break,
+            }
+        }
+        Some(value)
+    }
+
+    fn factor(&mut self) -> Option<f64> {
+        match self.peek()? {
+            b'-' => {
+                self.pos += 1;
+                Some(-self.factor()?)
+            }
+            b'+' => {
+                self.pos += 1;
+                self.factor()
+            }
+            b'(' => {
+                self.pos += 1;
+                let value = self.expression()?;
+                if self.peek()? != b')' {
+                    return None;
+                }
+                self.pos += 1;
+                Some(value)
+            }
+            _ => self.number(),
+        }
+    }
+
+    fn number(&mut self) -> Option<f64> {
+        self.skip();
+        let start = self.pos;
+        while let Some(byte) = self.bytes.get(self.pos) {
+            if byte.is_ascii_digit() || *byte == b'.' {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+        if self.pos == start {
+            return None;
+        }
+        std::str::from_utf8(&self.bytes[start..self.pos]).ok()?.parse().ok()
     }
 }
 

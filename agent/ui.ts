@@ -251,6 +251,8 @@ const COMPONENT_SPECS: Record<string, ComponentSpec> = {
     showValues: 'bool', horizontal: 'bool', centerLabel: 'text', centerValue: 'text',
   }, required: [] },
   Tabs: { props: { items: 'items', value: 'value', title: 'text', action: 'action' }, required: [] },
+  Display: { props: { value: 'value', label: 'text', placeholder: 'text', prefix: 'text', tone: 'tone' }, required: [] },
+  Keypad: { props: { mode: 'string', value: 'value', keys: 'items', action: 'action', label: 'text', title: 'text', columns: 'number' }, required: [] },
   Button: { props: { child: 'id', label: 'text', action: 'action', variant: 'variant', disabled: 'bool' }, required: [] },
   TextField: { props: { label: 'text', value: 'value', placeholder: 'text', multiline: 'bool', action: 'action' }, required: [] },
   Checkbox: { props: { label: 'text', checked: 'value', action: 'action' }, required: [] },
@@ -322,6 +324,15 @@ const COMPONENT_ALIASES: Record<string, string> = {
   tabs: 'Tabs',
   tabbar: 'Tabs',
   segmented: 'Tabs',
+  display: 'Display',
+  keypad: 'Keypad',
+  numberpad: 'Keypad',
+  numpad: 'Keypad',
+  calculator: 'Keypad',
+  letterpad: 'Keypad',
+  keyboard: 'Keypad',
+  dpad: 'Keypad',
+  directionpad: 'Keypad',
   button: 'Button',
   btn: 'Button',
   textfield: 'TextField',
@@ -430,6 +441,32 @@ function normalizeChartType(value: unknown): string {
   if (typeof value !== 'string') return 'line';
   const key = value.replace(/[\s_-]/g, '').toLowerCase();
   return CHART_KIND_ALIASES[key] ?? key;
+}
+
+const KEYPAD_MODE_ALIASES: Record<string, string> = {
+  keypad: 'number',
+  numpad: 'number',
+  number: 'number',
+  numberpad: 'number',
+  numeric: 'number',
+  calculator: 'calculator',
+  calc: 'calculator',
+  math: 'calculator',
+  letters: 'letters',
+  letter: 'letters',
+  letterpad: 'letters',
+  keyboard: 'letters',
+  text: 'letters',
+  direction: 'direction',
+  directionpad: 'direction',
+  dpad: 'direction',
+  arrows: 'direction',
+};
+
+function normalizeKeypadMode(value: unknown): string {
+  if (typeof value !== 'string') return 'number';
+  const key = value.replace(/[\s_-]/g, '').toLowerCase();
+  return KEYPAD_MODE_ALIASES[key] ?? 'number';
 }
 
 function canonicalComponent(value: unknown): string | undefined {
@@ -688,6 +725,11 @@ function normalizeComponents(value: unknown): RawComponent[] {
       delete obj.segments;
       delete obj.options;
     }
+    if (component === 'Keypad') {
+      obj.mode = normalizeKeypadMode(obj.mode ?? obj.keypad ?? obj.layout ?? obj.kind ?? typeCandidate);
+      delete obj.keypad;
+      delete obj.layout;
+    }
     for (const key of ['type', 'kind', 'componentType', 'widget']) delete obj[key];
     if (canonicalComponent(obj.name)) delete obj.name;
 
@@ -765,7 +807,7 @@ function normalizeComponents(value: unknown): RawComponent[] {
       }
     }
 
-    if (['Button', 'TextField', 'Checkbox', 'Select', 'Slider', 'Tabs'].includes(component ?? '')) {
+    if (['Button', 'TextField', 'Checkbox', 'Select', 'Slider', 'Tabs', 'Keypad'].includes(component ?? '')) {
       if (component === 'Button' && obj.label !== undefined) obj.label = textValue(obj.label);
       if (obj.action === undefined) {
         const event = obj.event ?? obj.onClick ?? obj.onPress ?? obj.on_click ?? obj.on_press;
@@ -802,7 +844,7 @@ function normalizeComponents(value: unknown): RawComponent[] {
     // Drop cosmetic properties a model attached to the wrong widget instead of
     // failing the whole surface for a harmless hint.
     if (!['Text', 'Button', 'Card'].includes(component ?? '')) delete obj.variant;
-    if (!['Badge', 'Stat', 'Callout', 'Chart'].includes(component ?? '')) delete obj.tone;
+    if (!['Badge', 'Stat', 'Callout', 'Chart', 'Display'].includes(component ?? '')) delete obj.tone;
     if (!['Card', 'Column', 'Row'].includes(component ?? '')) delete obj.gap;
     if (!['Column', 'Row'].includes(component ?? '')) delete obj.align;
     if (component !== 'Progress') delete obj.showValue;
@@ -814,8 +856,8 @@ function normalizeComponents(value: unknown): RawComponent[] {
     if (component !== 'Text') delete obj.wrap;
     if (component !== 'Button') delete obj.disabled;
     if (component !== 'TextField') delete obj.multiline;
-    if (!['Stat', 'TextField', 'Checkbox', 'Select', 'Slider', 'Button', 'Progress'].includes(component ?? '')) delete obj.label;
-    if (!['Card', 'KeyValue', 'Table', 'Callout', 'Stat', 'Chart', 'Tabs'].includes(component ?? '')) delete obj.title;
+    if (!['Stat', 'TextField', 'Checkbox', 'Select', 'Slider', 'Button', 'Progress', 'Display', 'Keypad'].includes(component ?? '')) delete obj.label;
+    if (!['Card', 'KeyValue', 'Table', 'Callout', 'Stat', 'Chart', 'Tabs', 'Keypad'].includes(component ?? '')) delete obj.title;
 
     if (component === 'Checkbox' && obj.checked !== undefined) {
       const checked = normalizeBoolean(obj.checked);
@@ -859,6 +901,23 @@ function normalizeComponents(value: unknown): RawComponent[] {
             return item;
           });
         }
+      }
+    }
+    if (component === 'Keypad') {
+      if (obj.keys === undefined) obj.keys = obj.buttons ?? obj.pad;
+      delete obj.buttons;
+      delete obj.pad;
+      if (obj.keys !== undefined) {
+        let keys: unknown = parseMaybeJson(obj.keys);
+        if (Array.isArray(keys)) {
+          keys = keys.map(key => typeof key === 'string' ? { label: key, value: key } : key);
+        }
+        obj.keys = normalizeItems(keys);
+      }
+      if (obj.columns !== undefined) {
+        const columns = numericValue(obj.columns);
+        if (columns !== undefined) obj.columns = Math.max(1, Math.min(8, Math.round(columns)));
+        else delete obj.columns;
       }
     }
     if (component === 'KeyValue') {

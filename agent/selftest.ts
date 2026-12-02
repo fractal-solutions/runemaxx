@@ -331,6 +331,8 @@ try {
             { label: '7d', value: '7d', child: { type: 'text', text: '7 day data' } },
             { label: '30d', value: '30d', child: { type: 'text', text: '30 day data' } },
           ] },
+          { id: 'calc_display', type: 'display', label: 'Calc', value: { '@path': '/calc' }, placeholder: '0' },
+          { id: 'calc_pad', type: 'calculator', value: { '@path': '/calc' }, keys: ['7', '8', '+', '='], action: { name: 'submit_calc' } },
         ],
       }],
     },
@@ -348,6 +350,12 @@ try {
   const tabPanel = typeof aliasTabs?.items?.[0]?.child === 'string'
     && aliasComponents.find(component => component.id === aliasTabs.items[0].child);
   if (!tabPanel) throw new Error('Tabs child panels were not flattened');
+  const aliasKeypad = aliasComponents.find(component => component.component === 'Keypad');
+  if (aliasKeypad?.mode !== 'calculator' || aliasKeypad.keys?.[2]?.label !== '+') {
+    throw new Error('Keypad aliases/keys were not normalized');
+  }
+  const aliasDisplay = aliasComponents.find(component => component.component === 'Display');
+  if (aliasDisplay?.value?.['@path'] !== '/calc') throw new Error('Display value binding was not preserved');
 
   await directRegistry.execute('ui_delete', { sessionId: 'selftest', surfaceId });
   if (directSurfaces.has(surfaceId)) throw new Error('ui_delete did not remove the surface');

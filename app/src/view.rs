@@ -134,8 +134,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(turn_banner(s, &k))
         .child(composer(s, &k))
         .child(project_picker(s, &k))
-        .child(splash(s, &k))
-        .child(ui_fab(s, &k));
+        .child(splash(s, &k));
 
     let running = s.processes.iter().filter(|p| p.status == "running").count();
     let failed = s.processes.iter().filter(|p| p.status != "running" && p.exit_code.unwrap_or(0) != 0).count();
@@ -1261,9 +1260,10 @@ fn latest_ui(s: &State) -> Option<&Value> {
     s.messages.iter().rev().find_map(|message| message.ui.as_ref())
 }
 
-/// A floating shortcut to the newest surface while the transcript is scrolled
-/// away from it. Hidden when the inspector is already open.
-fn ui_fab(s: &State, k: &Kit) -> El {
+/// A compact MaxxUI launcher in the composer footer. This is always in the
+/// user's field of view while typing, unlike an absolute card floating over the
+/// transcript or the crowded status strip above it.
+fn ui_chip(s: &State, k: &Kit) -> El {
     if s.show_ui_panel || latest_ui(s).is_none() || s.show_splash {
         return el_none();
     }
@@ -1273,13 +1273,18 @@ fn ui_fab(s: &State, k: &Kit) -> El {
     let badge_fill = k.alpha(k.c.text_contrast, 0.15);
     let top = k.c.bg_contrast.mix(k.c.text_accent, 0.20);
     let bottom = k.c.bg_contrast.mix(k.c.text_accent, 0.05);
+    // Hover/press fills replace the gradient, so they must stay opaque and keep
+    // the contrast ink readable. An alpha overlay here turns the pill white and
+    // hides the white label in the light theme.
+    let hover = top.mix(k.c.white, 0.12);
+    let pressed = bottom.mix(k.c.black, 0.18);
     Button::new(accessible)
         .label_with(move |font, ink| {
-            row().gap(8.0).items_center()
-                .child(icon(&UI_ICON, 15.0).color(ink))
+            row().gap(6.0).items_center()
+                .child(icon(&UI_ICON, 12.0).color(ink))
                 .child(text("MaxxUI").font(font).color(ink))
                 .child(
-                    row().h(18.0).px(6.0).radius(9.0).fill(badge_fill).items_center()
+                    row().h(15.0).px(4.0).radius(8.0).fill(badge_fill).items_center()
                         .child(text(count.to_string()).font(small_font).color(ink)),
                 )
         })
@@ -1288,17 +1293,17 @@ fn ui_fab(s: &State, k: &Kit) -> El {
         .help("Open the newest MaxxUI surface")
         .on_press(toggle_ui_panel)
         .build(k)
-        .key("ui-fab")
-        .h(42.0)
-        .px(15.0)
-        .radius(21.0)
+        .key("ui-chip")
+        .h(26.0)
+        .px(10.0)
+        .radius(13.0)
         .gradient(top, bottom)
         .border_gradient(1.0, k.alpha(k.c.white, 0.38), k.alpha(k.c.black, 0.28))
-        .shadow(14.0, 30.0, k.alpha(k.c.black, 0.34))
-        .shadow(2.0, 6.0, k.alpha(k.c.black, 0.22))
-        .hover_fill(k.alpha(k.c.white, 0.08))
+        .shadow(8.0, 18.0, k.alpha(k.c.black, 0.30))
+        .shadow(1.0, 4.0, k.alpha(k.c.black, 0.20))
+        .hover_fill(hover)
+        .press_fill(pressed)
         .press_scale(0.98)
-        .pin(None, None, Some(22.0), Some(220.0))
 }
 
 /// A persistent inspector for the newest surface. The toolbar's UI button stays
@@ -2227,6 +2232,7 @@ fn composer(s: &State, k: &Kit) -> El {
                         .child(
                             if s.busy {
                                 row().gap(8.0).items_center()
+                                    .child(ui_chip(s, k))
                                     .child(
                                         Button::new("Stop").variant(ButtonVariant::Danger).control_size(ControlSize::Small)
                                             .on_press(|s: &mut State| crate::state::stop(s))
@@ -2238,11 +2244,13 @@ fn composer(s: &State, k: &Kit) -> El {
                                             .build(k).key("send").w(64.0),
                                     )
                             } else {
-                                row().gap(8.0).items_center().child(
-                                    Button::new("Send").variant(ButtonVariant::Submit).control_size(ControlSize::Small)
-                                        .on_press_tx(send_prompt)
-                                        .build(k).key("send").w(64.0),
-                                )
+                                row().gap(8.0).items_center()
+                                    .child(ui_chip(s, k))
+                                    .child(
+                                        Button::new("Send").variant(ButtonVariant::Submit).control_size(ControlSize::Small)
+                                            .on_press_tx(send_prompt)
+                                            .build(k).key("send").w(64.0),
+                                    )
                             }
                         ),
                 ),

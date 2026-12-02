@@ -119,12 +119,13 @@ Use **+ New session** to start a fresh conversation. Maxx assigns a safe fallbac
 
 Maxx can answer with an inline native surface instead of a wall of Markdown: verification dashboards, project overviews, tables, status cards, and small forms. The agent sends allowlisted JSON; Rune renders it with the same theme, typography, and controls as the rest of the app.
 
-- **Components:** `Card`, `Column`, `Row`, `Divider`, `Text`, `Badge`, `Stat`, `KeyValue`, `Table`, `Progress`, `Callout`, `Chart`, `Tabs`, `Button`, `TextField`, `Checkbox`, `Select`, and `Slider`. Nested trees, flat component lists, `type`/`kind` aliases, and common tone/variant names are normalized to the catalog.
+- **Components:** `Card`, `Column`, `Row`, `Divider`, `Text`, `Badge`, `Stat`, `KeyValue`, `Table`, `Progress`, `Callout`, `Chart`, `Tabs`, `Display`, `Keypad`, `Button`, `TextField`, `Checkbox`, `Select`, and `Slider`. Nested trees, flat component lists, `type`/`kind` aliases, and common tone/variant names are normalized to the catalog.
 - **Charts:** `Chart` renders native line, area, bar, column, donut/pie, and sparkline views with labels, legends, tones, and optional value labels.
+- **Local inputs:** `Display` + `Keypad` provide working calculator, number, letter, and direction pads. Sliders, tabs, keypads, and text fields update locally; values only reach the agent on an explicit submit.
 - **Bindings:** values use `{"@path":"/key"}` against a JSON data model, so an update can refresh a dashboard without rebuilding the transcript.
 - **Actions:** buttons and inputs send a structured `ui.action` back to the agent; the agent can answer, run a tool, or update the surface. Tabs with a `child` panel switch locally and instantly; use a Tabs action only when a tab needs fresh server data. Destructive actions still go through the normal approval gate.
 - **Scroll behavior:** surface updates are applied in place instead of reloading the transcript, so an open dashboard does not jump back to the bottom when its data changes.
-- **Persistent access:** a toolbar `UI` button and a floating `MaxxUI` shortcut open the newest surface in the right inspector, so a dashboard stays available while the chat scrolls.
+- **Persistent access:** a toolbar `UI` button and a `MaxxUI` chip beside the composer open the newest surface in the right inspector, so a dashboard stays available while the chat scrolls.
 - **Safety:** no HTML, CSS, JavaScript, images, or functions cross the wire. Components are allowlisted; unknown properties are ignored, and depth, node count, text, data size, action context, and table rows are bounded. Obvious secrets are redacted before persistence.
 
 The agent exposes `ui_render`, `ui_update`, and `ui_delete`. See [`docs/agent-ui.md`](docs/agent-ui.md) for the protocol, catalog, renderer mapping, and phased implementation notes.
@@ -298,6 +299,7 @@ $bin = 'target\debug\runemaxx.exe'
 & $bin --scene approval-light --snap target/headless/approval-light.png --settle
 & $bin --scene failure --snap target/headless/failure.png --settle
 & $bin --scene ui --snap target/headless/ui.png --settle
+& $bin --scene ui-calc --snap target/headless/ui-calc.png --settle
 ```
 
 `--tree` dumps keys, roles, labels, text, and rectangles so layout checks can be automated. Script events in `app/scripts/` use `t`, `type`, `key`, `tap`, and `mark`.
