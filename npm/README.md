@@ -7,9 +7,20 @@ This package downloads the matching Maxx release binary from GitHub Releases on 
 ## Install
 
 ```bash
+npm install -g maxxcode --allow-scripts=maxxcode
+```
+
+`--allow-scripts=maxxcode` is required on npm 11.17+ because install scripts are blocked by default. On older npm versions use:
+
+```bash
 npm install -g maxxcode
-# or
-bun add -g maxxcode && bun pm -g trust maxxcode
+```
+
+Bun global installs also work, but the package must be trusted so its postinstall can download the binary:
+
+```bash
+bun add -g maxxcode
+bun pm -g trust maxxcode
 ```
 
 ## Usage
@@ -38,8 +49,8 @@ These match the current GitHub Release assets.
 ## Notes
 
 - This installs a **desktop GUI app**, not a CLI coding agent.
-- If `postinstall` scripts are disabled (`--ignore-scripts`), the binary will not be downloaded. Reinstall with scripts enabled or download a release manually.
-- **Bun global installs** may block postinstall scripts. If `maxxcode` says the binary is missing, run `bun pm -g trust maxxcode && bun add -g maxxcode` (or run `node <global-maxxcode>/lib/install.js` manually).
+- If `postinstall` scripts are disabled, the binary will not be downloaded. On npm 11.17+ install with `npm install -g maxxcode --allow-scripts=maxxcode`. With `--ignore-scripts`, reinstall with scripts enabled or download a release manually.
+- **Bun global installs** may block postinstall scripts. If `maxxcode` says the binary is missing, run `bun pm -g trust maxxcode` and reinstall, or run `node <global-maxxcode>/lib/install.js` manually.
 - If download fails, check [Releases](https://github.com/fractal-solutions/runemaxx/releases) and install manually.
 - Release integrity checksums are recommended for future hardening; the current installer downloads directly from the GitHub release asset.
 

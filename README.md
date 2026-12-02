@@ -19,9 +19,7 @@ Maxx pairs a Bun/qflow agent core with a fast Rune GPU interface. It can inspect
 Maxx is published on npm as [`maxxcode`](https://www.npmjs.com/package/maxxcode). The package downloads the matching Maxx GitHub Release binary for your platform during install, then launches the desktop app.
 
 ```bash
-npm install -g maxxcode
-# or
-bun add -g maxxcode && bun pm -g trust maxxcode
+npm install -g maxxcode --allow-scripts=maxxcode
 ```
 
 Run it with:
@@ -30,7 +28,27 @@ Run it with:
 maxxcode
 ```
 
-Supported npm install platforms: `win32/x64`, `darwin/arm64`, `linux/x64`. This installs the **desktop GUI app** (not a CLI agent); `maxx-agent` is bundled internally. If postinstall scripts are disabled/blocked (e.g. Bun global trust), run `bun pm -g trust maxxcode && bun add -g maxxcode`, or reinstall with scripts enabled / download a release archive manually.
+`--allow-scripts=maxxcode` is required on npm 11.17+ because install scripts are blocked by default. On older npm versions the flag is unnecessary:
+
+```bash
+npm install -g maxxcode
+```
+
+Bun global installs also work, but postinstall must be trusted:
+
+```bash
+bun add -g maxxcode
+bun pm -g trust maxxcode
+maxxcode
+```
+
+If `maxxcode` reports that the binary is missing, rerun the installer manually:
+
+```bash
+node "<global-node_modules>/maxxcode/lib/install.js"
+```
+
+Supported npm install platforms: `win32/x64`, `darwin/arm64`, `linux/x64`. This installs the **desktop GUI app** (not a CLI agent); `maxx-agent` is bundled internally. If postinstall scripts are disabled/blocked, reinstall with `--allow-scripts=maxxcode`, trust the package in Bun, or download a release archive manually.
 
 ### Release archives
 
