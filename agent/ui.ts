@@ -218,7 +218,11 @@ type PropKind =
   | 'items'
   | 'columns'
   | 'rows'
-  | 'align';
+  | 'align'
+  | 'string'
+  | 'values'
+  | 'labels'
+  | 'series';
 
 interface ComponentSpec {
   props: Record<string, PropKind>;
@@ -241,6 +245,12 @@ const COMPONENT_SPECS: Record<string, ComponentSpec> = {
   Table: { props: { columns: 'columns', rows: 'rows', empty: 'text', title: 'text' }, required: [] },
   Progress: { props: { value: 'value', max: 'number', label: 'text', showValue: 'bool' }, required: [] },
   Callout: { props: { tone: 'tone', title: 'text', text: 'text', child: 'id' }, required: [] },
+  Chart: { props: {
+    chartType: 'string', values: 'values', labels: 'labels', series: 'series', items: 'items',
+    title: 'text', tone: 'tone', height: 'number', max: 'number', showDots: 'bool',
+    showValues: 'bool', horizontal: 'bool', centerLabel: 'text', centerValue: 'text',
+  }, required: [] },
+  Tabs: { props: { items: 'items', value: 'value', title: 'text', action: 'action' }, required: [] },
   Button: { props: { child: 'id', label: 'text', action: 'action', variant: 'variant', disabled: 'bool' }, required: [] },
   TextField: { props: { label: 'text', value: 'value', placeholder: 'text', multiline: 'bool', action: 'action' }, required: [] },
   Checkbox: { props: { label: 'text', checked: 'value', action: 'action' }, required: [] },
@@ -300,6 +310,18 @@ const COMPONENT_ALIASES: Record<string, string> = {
   alert: 'Callout',
   notice: 'Callout',
   quote: 'Callout',
+  chart: 'Chart',
+  graph: 'Chart',
+  linechart: 'Chart',
+  areachart: 'Chart',
+  barchart: 'Chart',
+  columnchart: 'Chart',
+  donutchart: 'Chart',
+  piechart: 'Chart',
+  sparkline: 'Chart',
+  tabs: 'Tabs',
+  tabbar: 'Tabs',
+  segmented: 'Tabs',
   button: 'Button',
   btn: 'Button',
   textfield: 'TextField',
@@ -385,6 +407,30 @@ const VARIANT_ALIASES: Record<string, string> = {
   outline: 'outline',
   bordered: 'outline',
 };
+
+const CHART_KIND_ALIASES: Record<string, string> = {
+  chart: 'line',
+  graph: 'line',
+  line: 'line',
+  linechart: 'line',
+  area: 'area',
+  areachart: 'area',
+  bar: 'bar',
+  barchart: 'bar',
+  column: 'column',
+  columnchart: 'column',
+  donut: 'donut',
+  donutchart: 'donut',
+  pie: 'donut',
+  piechart: 'donut',
+  sparkline: 'sparkline',
+};
+
+function normalizeChartType(value: unknown): string {
+  if (typeof value !== 'string') return 'line';
+  const key = value.replace(/[\s_-]/g, '').toLowerCase();
+  return CHART_KIND_ALIASES[key] ?? key;
+}
 
 function canonicalComponent(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
@@ -491,8 +537,8 @@ function normalizeItems(value: unknown): unknown {
       return { label: String(item[0] ?? ''), value: item[1] ?? '' };
     }
     if (!isPlainObject(item)) return { label: String(item), value: '' };
-    const label = item.label ?? item.key ?? item.name ?? item.title ?? item.field ?? '';
-    const itemValue = item.value ?? item.text ?? item.amount ?? item.count ?? item.result ?? '';
+    const label = item.label ?? item.key ?? item.name ?? item.title ?? item.field ?? item.x ?? '';
+    const itemValue = item.value ?? item.text ?? item.amount ?? item.count ?? item.result ?? item.y ?? '';
     return { ...item, label: typeof label === 'string' ? label : String(label), value: itemValue };
   });
 }
@@ -516,6 +562,47 @@ function normalizeRows(value: unknown): unknown {
   if (isBinding(value)) return value;
   if (!Array.isArray(value)) return value;
   return value.slice(0, MAXXUI_LIMITS.maxListItems);
+}
+
+function normalizeValues(value: unknown): unknown {
+  if (isBinding(value)) return value;
+  if (!Array.isArray(value)) return value;
+  return value.slice(0, MAXXUI_LIMITS.maxListItems).map(item => {
+    if (isPlainObject(item)) return numericValue(item.value ?? item.y ?? item.count ?? item.amount) ?? 0;
+    return numericValue(item) ?? 0;
+  });
+}
+
+function normalizeLabels(value: unknown): unknown {
+  if (isBinding(value)) return value;
+  if (!Array.isArray(value)) return value;
+  return value.slice(0, MAXXUI_LIMITS.maxListItems).map(item => {
+    if (isPlainObject(item)) {
+      const label = item.label ?? item.name ?? item.value ?? '';
+      return typeof label === 'string' ? label : String(label);
+    }
+    return typeof item === 'string' ? item : String(item);
+  });
+}
+
+function normalizeSeries(value: unknown): unknown {
+  if (isBinding(value)) return value;
+  if (!Array.isArray(value)) return value;
+  return value.slice(0, 6).map((series, index) => {
+    if (!isPlainObject(series)) return series;
+    const rawValues = series.values ?? series.data ?? series.points ?? [];
+    const values = normalizeValues(rawValues);
+    const label = series.label ?? series.name ?? `Series ${index + 1}`;
+    const normalized: RawComponent = {
+      ...series,
+      label: typeof label === 'string' ? label : String(label),
+      values,
+    };
+    if (series.tone !== undefined) normalized.tone = normalizeTone(series.tone);
+    delete normalized.data;
+    delete normalized.points;
+    return normalized;
+  });
 }
 
 /**
@@ -573,6 +660,10 @@ function normalizeComponents(value: unknown): RawComponent[] {
     const typeCandidate = obj.component || obj.type || obj.kind || obj.componentType || obj.widget
       || (canonicalComponent(obj.name) ? obj.name : undefined);
     let component = canonicalComponent(typeCandidate);
+    if (!component && typeof typeCandidate === 'string'
+      && ['line', 'area', 'bar', 'donut', 'pie', 'sparkline'].includes(typeCandidate.trim().toLowerCase())) {
+      component = 'Chart';
+    }
     if (!component) {
       if (obj.children !== undefined) component = 'Column';
       else if (obj.text !== undefined || obj.title !== undefined) component = 'Text';
@@ -586,6 +677,17 @@ function normalizeComponents(value: unknown): RawComponent[] {
       else if (obj.tone !== undefined) component = 'Callout';
     }
     obj.component = component ?? '';
+    if (component === 'Chart') {
+      obj.chartType = normalizeChartType(obj.chartType ?? obj.chart ?? obj.mode ?? typeCandidate);
+      delete obj.chart;
+      delete obj.mode;
+    }
+    if (component === 'Tabs') {
+      if (obj.items === undefined) obj.items = obj.tabs ?? obj.segments ?? obj.options;
+      delete obj.tabs;
+      delete obj.segments;
+      delete obj.options;
+    }
     for (const key of ['type', 'kind', 'componentType', 'widget']) delete obj[key];
     if (canonicalComponent(obj.name)) delete obj.name;
 
@@ -609,7 +711,7 @@ function normalizeComponents(value: unknown): RawComponent[] {
       if (gap !== undefined) obj.gap = gap;
       else delete obj.gap;
     }
-    for (const key of ['wrap', 'disabled', 'multiline', 'showValue']) {
+    for (const key of ['wrap', 'disabled', 'multiline', 'showValue', 'showValues', 'showDots', 'horizontal']) {
       if (obj[key] !== undefined) {
         const boolean = normalizeBoolean(obj[key]);
         if (boolean !== undefined) obj[key] = boolean;
@@ -663,7 +765,7 @@ function normalizeComponents(value: unknown): RawComponent[] {
       }
     }
 
-    if (['Button', 'TextField', 'Checkbox', 'Select', 'Slider'].includes(component ?? '')) {
+    if (['Button', 'TextField', 'Checkbox', 'Select', 'Slider', 'Tabs'].includes(component ?? '')) {
       if (component === 'Button' && obj.label !== undefined) obj.label = textValue(obj.label);
       if (obj.action === undefined) {
         const event = obj.event ?? obj.onClick ?? obj.onPress ?? obj.on_click ?? obj.on_press;
@@ -700,19 +802,40 @@ function normalizeComponents(value: unknown): RawComponent[] {
     // Drop cosmetic properties a model attached to the wrong widget instead of
     // failing the whole surface for a harmless hint.
     if (!['Text', 'Button', 'Card'].includes(component ?? '')) delete obj.variant;
-    if (!['Badge', 'Stat', 'Callout'].includes(component ?? '')) delete obj.tone;
+    if (!['Badge', 'Stat', 'Callout', 'Chart'].includes(component ?? '')) delete obj.tone;
     if (!['Card', 'Column', 'Row'].includes(component ?? '')) delete obj.gap;
     if (!['Column', 'Row'].includes(component ?? '')) delete obj.align;
     if (component !== 'Progress') delete obj.showValue;
+    if (component !== 'Chart') {
+      delete obj.showValues;
+      delete obj.showDots;
+      delete obj.horizontal;
+    }
     if (component !== 'Text') delete obj.wrap;
     if (component !== 'Button') delete obj.disabled;
     if (component !== 'TextField') delete obj.multiline;
     if (!['Stat', 'TextField', 'Checkbox', 'Select', 'Slider', 'Button', 'Progress'].includes(component ?? '')) delete obj.label;
-    if (!['Card', 'KeyValue', 'Table', 'Callout', 'Stat'].includes(component ?? '')) delete obj.title;
+    if (!['Card', 'KeyValue', 'Table', 'Callout', 'Stat', 'Chart', 'Tabs'].includes(component ?? '')) delete obj.title;
 
     if (component === 'Checkbox' && obj.checked !== undefined) {
       const checked = normalizeBoolean(obj.checked);
       if (checked !== undefined) obj.checked = checked;
+    }
+    if (component === 'Chart') {
+      if (obj.values !== undefined) obj.values = normalizeValues(parseMaybeJson(obj.values));
+      if (obj.labels !== undefined) obj.labels = normalizeLabels(parseMaybeJson(obj.labels));
+      if (obj.series !== undefined) obj.series = normalizeSeries(parseMaybeJson(obj.series));
+      if (obj.items === undefined && obj.data !== undefined) obj.items = obj.data;
+      delete obj.data;
+      if (obj.items !== undefined) obj.items = normalizeItems(parseMaybeJson(obj.items));
+      if (obj.height !== undefined) {
+        const height = numericValue(obj.height);
+        if (height !== undefined) obj.height = Math.max(40, Math.min(320, height));
+        else delete obj.height;
+      }
+    }
+    if (component === 'Tabs') {
+      if (obj.items !== undefined) obj.items = normalizeItems(parseMaybeJson(obj.items));
     }
     if (component === 'KeyValue') {
       if (obj.items === undefined) obj.items = obj.rows ?? obj.data;
@@ -936,6 +1059,63 @@ function validateRows(value: unknown, path: string, errors: ErrorList): void {
   value.forEach((row, index) => validateJsonValue(row, `${path}/${index}`, errors));
 }
 
+function validateValues(value: unknown, path: string, errors: ErrorList): void {
+  if (isBinding(value)) {
+    validateBindingPath(value['@path'], `${path}/@path`, errors);
+    return;
+  }
+  if (!Array.isArray(value)) {
+    fail(errors, path, 'values must be an array of numbers or a binding');
+    return;
+  }
+  if (value.length > MAXXUI_LIMITS.maxListItems) fail(errors, path, 'too many values');
+  value.forEach((item, index) => {
+    if (typeof item !== 'number' || !Number.isFinite(item)) {
+      fail(errors, `${path}/${index}`, 'chart value must be a finite number');
+    }
+  });
+}
+
+function validateLabels(value: unknown, path: string, errors: ErrorList): void {
+  if (isBinding(value)) {
+    validateBindingPath(value['@path'], `${path}/@path`, errors);
+    return;
+  }
+  if (!Array.isArray(value)) {
+    fail(errors, path, 'labels must be an array of strings or a binding');
+    return;
+  }
+  if (value.length > MAXXUI_LIMITS.maxListItems) fail(errors, path, 'too many labels');
+  value.forEach((item, index) => {
+    if (typeof item !== 'string' || item.length > 200) fail(errors, `${path}/${index}`, 'chart label is invalid');
+  });
+}
+
+function validateSeries(value: unknown, path: string, errors: ErrorList): void {
+  if (isBinding(value)) {
+    validateBindingPath(value['@path'], `${path}/@path`, errors);
+    return;
+  }
+  if (!Array.isArray(value)) {
+    fail(errors, path, 'series must be an array or a binding');
+    return;
+  }
+  if (value.length > 6) fail(errors, path, 'too many chart series');
+  value.forEach((series, index) => {
+    if (!isPlainObject(series)) {
+      fail(errors, `${path}/${index}`, 'series must be an object');
+      return;
+    }
+    if ('label' in series && typeof series.label !== 'string') {
+      fail(errors, `${path}/${index}/label`, 'series label is invalid');
+    }
+    validateValues(series.values, `${path}/${index}/values`, errors);
+    if ('tone' in series && (typeof series.tone !== 'string' || !TONES.has(series.tone))) {
+      fail(errors, `${path}/${index}/tone`, 'series tone is invalid');
+    }
+  });
+}
+
 function validateProp(value: unknown, kind: PropKind, path: string, errors: ErrorList): void {
   switch (kind) {
     case 'id':
@@ -985,6 +1165,18 @@ function validateProp(value: unknown, kind: PropKind, path: string, errors: Erro
       break;
     case 'align':
       if (typeof value !== 'string' || !ALIGNS.has(value)) fail(errors, path, 'align is invalid');
+      break;
+    case 'string':
+      if (typeof value !== 'string' || value.length > 80) fail(errors, path, 'expected a short string');
+      break;
+    case 'values':
+      validateValues(value, path, errors);
+      break;
+    case 'labels':
+      validateLabels(value, path, errors);
+      break;
+    case 'series':
+      validateSeries(value, path, errors);
       break;
   }
 }

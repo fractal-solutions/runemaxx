@@ -1782,11 +1782,24 @@ pub fn seed_ui(state: &mut State) {
             "revision": 3,
             "components": [
                 { "id": "root", "component": "Card", "child": "body" },
-                { "id": "body", "component": "Column", "children": ["head", "summary", "progress", "checks", "actions"], "gap": 10 },
+                { "id": "body", "component": "Column", "children": ["head", "summary", "stats", "charts", "bars", "tabs", "progress", "checks", "actions"], "gap": 10 },
                 { "id": "head", "component": "Row", "children": ["title", "status"], "align": "center" },
                 { "id": "title", "component": "Text", "text": { "@path": "/title" }, "variant": "title" },
                 { "id": "status", "component": "Badge", "text": { "@path": "/status" }, "tone": "success" },
                 { "id": "summary", "component": "Text", "text": { "@path": "/summary" }, "variant": "muted" },
+                { "id": "stats", "component": "Row", "children": ["stat_checks", "stat_warn", "stat_time"], "gap": 8 },
+                { "id": "stat_checks", "component": "Stat", "label": "Checks", "value": { "@path": "/stats/checks" }, "delta": { "@path": "/stats/checks_delta" }, "tone": "success" },
+                { "id": "stat_warn", "component": "Stat", "label": "Warnings", "value": { "@path": "/stats/warnings" }, "delta": { "@path": "/stats/warnings_delta" }, "tone": "warn" },
+                { "id": "stat_time", "component": "Stat", "label": "Duration", "value": { "@path": "/stats/duration" }, "delta": { "@path": "/stats/duration_delta" }, "tone": "info" },
+                { "id": "charts", "component": "Row", "children": ["trend", "mix"], "gap": 12 },
+                { "id": "trend", "component": "Chart", "chartType": "area", "title": "Test duration", "labels": { "@path": "/trend/labels" }, "values": { "@path": "/trend/values" }, "height": 170, "tone": "info" },
+                { "id": "mix", "component": "Chart", "chartType": "donut", "title": "Check mix", "items": { "@path": "/mix" }, "centerLabel": "checks", "centerValue": "3" },
+                { "id": "bars", "component": "Chart", "chartType": "bar", "title": "Duration by check", "items": { "@path": "/bars" } },
+                { "id": "tabs", "component": "Tabs", "title": "Range", "items": [
+                    { "label": "7d", "value": "7d" },
+                    { "label": "30d", "value": "30d" },
+                    { "label": "90d", "value": "90d" }
+                ], "value": "7d", "action": { "event": { "name": "set_range", "context": { "range": "7d" }, "userMessage": "Show the 7 day range" } } },
                 { "id": "progress", "component": "Progress", "label": "Checks passed", "value": { "@path": "/progress" }, "showValue": true },
                 { "id": "checks", "component": "Table", "title": "Checks", "columns": [
                     { "key": "name", "label": "Check" },
@@ -1804,6 +1817,27 @@ pub fn seed_ui(state: &mut State) {
                 "status": "PASS",
                 "summary": "3 of 3 checks passed. One warning remains in the migration path.",
                 "progress": 1.0,
+                "stats": {
+                    "checks": "3/3",
+                    "checks_delta": "all passing",
+                    "warnings": "1",
+                    "warnings_delta": "migration path",
+                    "duration": "61s",
+                    "duration_delta": "-12% vs last run"
+                },
+                "trend": {
+                    "labels": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+                    "values": [72, 64, 58, 61, 55, 49, 42]
+                },
+                "mix": [
+                    { "label": "Passed", "value": 3, "tone": "success" },
+                    { "label": "Warnings", "value": 1, "tone": "warn" }
+                ],
+                "bars": [
+                    { "label": "cargo check", "value": 42, "tone": "info" },
+                    { "label": "bun run selftest", "value": 18, "tone": "success" },
+                    { "label": "git diff --check", "value": 1, "tone": "neutral" }
+                ],
                 "checks": [
                     { "name": "cargo check", "result": "passed", "time": "42s" },
                     { "name": "bun run selftest", "result": "passed", "time": "18s" },

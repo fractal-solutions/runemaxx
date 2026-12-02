@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use rune::{Color, El, TextEdit, TextStyle, col, el, row, text};
+use rune::{Color, El, LineCap, Shape, TextEdit, TextStyle, canvas, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, Checkbox, ControlSize, Divider, Kit, Progress, Slider, TextArea,
     TextInput,
@@ -64,6 +64,8 @@ impl<'a> Renderer<'a> {
             "Table" => self.table(component),
             "Progress" => self.progress(component),
             "Callout" => self.callout(component),
+            "Chart" => self.chart(component),
+            "Tabs" => self.tabs(id, component),
             "Button" => self.button(id, component),
             "TextField" => self.text_field(id, component),
             "Checkbox" => self.checkbox(id, component),
@@ -152,7 +154,7 @@ impl<'a> Renderer<'a> {
     /// Text-like children share the row; buttons and compact controls keep their width.
     fn row_item(&self, id: &str, depth: usize) -> El {
         let flexible = self.components.get(id).and_then(|c| c.get("component")).and_then(Value::as_str)
-            .is_some_and(|kind| matches!(kind, "Text" | "Stat" | "KeyValue" | "Table" | "Progress" | "Callout" | "TextField"));
+            .is_some_and(|kind| matches!(kind, "Text" | "Stat" | "KeyValue" | "Table" | "Progress" | "Callout" | "Chart" | "Tabs" | "TextField"));
         if flexible {
             col().grow(1.0).min_w(0.0).child(self.component(id, depth))
         } else {
@@ -319,6 +321,369 @@ impl<'a> Renderer<'a> {
                 .unwrap_or_default()
         };
         callout.child(text(body).font(self.k.ty.small).color(fg).wrap())
+    }
+
+    fn chart(&self, component: &Value) -> El {
+        let kind = component.get("chartType").and_then(Value::as_str).unwrap_or("line").to_lowercase();
+        let mut body = col().w_full().min_w(0.0).gap(8.0);
+        if let Some(title) = component.get("title") {
+            body = body.child(
+                text(self.value_text(Some(title)))
+                    .font(self.k.ty.small_medium)
+                    .color(self.ink()),
+            );
+        }
+        body = match kind.as_str() {
+            "bar" => body.child(self.bar_chart(component, false)),
+            "column" => body.child(self.bar_chart(component, true)),
+            "donut" | "pie" => body.child(self.donut(component)),
+            "sparkline" => body.child(self.line_chart(component, true)),
+            _ => body.child(self.line_chart(component, false)),
+        };
+        body
+    }
+
+    fn line_chart(&self, component: &Value, sparkline: bool) -> El {
+        let height = if sparkline {
+            54.0
+        } else {
+            component.get("height").and_then(Value::as_f64).unwrap_or(170.0).clamp(100.0, 320.0) as f32
+        };
+        let series = self.chart_series(component);
+        if series.is_empty() || series.iter().all(|(_, values, _)| values.is_empty()) {
+            return self.fallback("No chart data.");
+        }
+        let mut min = f64::INFINITY;
+        let mut max = f64::NEG_INFINITY;
+        for (_, values, _) in &series {
+            for value in values {
+                min = min.min(*value);
+                max = max.max(*value);
+            }
+        }
+        if !min.is_finite() || !max.is_finite() {
+            return self.fallback("No chart data.");
+        }
+        if (max - min).abs() < 0.001 {
+            max = min + 1.0;
+        }
+        let padding = ((max - min) * 0.08).max(1.0);
+        min -= padding;
+        max += padding;
+        let view_w = 640.0f32;
+        let view_h = height;
+        let count = series.iter().map(|(_, values, _)| values.len()).max().unwrap_or(0).max(1);
+        let x_at = |index: usize| {
+            if count <= 1 { view_w / 2.0 } else { view_w * index as f32 / (count - 1) as f32 }
+        };
+        let y_at = |value: f64| {
+            (8.0 + (1.0 - ((value - min) / (max - min))) * (f64::from(view_h) - 16.0)) as f32
+        };
+        let mut shape = Shape::new();
+        if !sparkline {
+            for index in 0..=3 {
+                let y = view_h * index as f32 / 3.0;
+                shape = shape.line([0.0, y], [view_w, y], 1.0, LineCap::Butt, self.k.alpha(self.k.c.border_base, 0.6));
+            }
+        }
+        if sparkline || component.get("chartType").and_then(Value::as_str) == Some("area") {
+            if let Some((_, values, color)) = series.first() {
+                if values.len() >= 2 {
+                    let mut points: Vec<[f32; 2]> = values.iter().enumerate().map(|(index, value)| [x_at(index), y_at(*value)]).collect();
+                    points.push([view_w, view_h]);
+                    points.push([0.0, view_h]);
+                    shape = shape.fill(points, self.k.alpha(*color, 0.16));
+                }
+            }
+        }
+        for (_, values, color) in &series {
+            if values.len() < 2 {
+                continue;
+            }
+            let points: Vec<[f32; 2]> = values.iter().enumerate().map(|(index, value)| [x_at(index), y_at(*value)]).collect();
+            shape = shape.stroke(points, if sparkline { 1.6 } else { 2.2 }, *color);
+        }
+        shape.view_box = Some([view_w, view_h]);
+        let mut body = col().w_full().min_w(0.0).gap(5.0).child(canvas(shape).w_full().min_w(0.0).h(height));
+        if !sparkline {
+            let labels = self.chart_labels(component);
+            if !labels.is_empty() {
+                body = body.child(self.chart_label_row(labels));
+            }
+            if series.len() > 1 {
+                body = body.child(self.chart_legend(&series));
+            }
+        }
+        body
+    }
+
+    fn bar_chart(&self, component: &Value, vertical: bool) -> El {
+        let items = self.chart_items(component);
+        if items.is_empty() {
+            return self.fallback("No chart data.");
+        }
+        let max = component.get("max").and_then(Value::as_f64)
+            .unwrap_or_else(|| items.iter().map(|(_, value, _)| *value).fold(0.0, f64::max))
+            .max(1.0);
+        if vertical {
+            let mut bars = row().w_full().min_w(0.0).h(150.0).gap(8.0).items_end();
+            let mut labels = row().w_full().min_w(0.0).gap(8.0);
+            for (index, (label, value, color)) in items.iter().take(12).enumerate() {
+                let fraction = (*value / max).clamp(0.0, 1.0) as f32;
+                bars = bars.child(
+                    col().grow(1.0).h_full().min_w(0.0).justify_end().items_center()
+                        .child(el().w_full().h_frac(fraction).min_h(2.0).radius(4.0).fill(*color)),
+                );
+                labels = labels.child(
+                    col().grow(1.0).min_w(0.0).items_center().gap(1.0)
+                        .child(text(self.short(label, 14)).font(self.k.ty.text_xsmall).color(self.soft()).truncate_middle())
+                        .child(text(format_number(*value)).font(self.k.ty.text_xsmall).color(self.dim()))
+                        .key(format!("ui-chart-label-{}-{index}", self.surface_id)),
+                );
+            }
+            return col().w_full().min_w(0.0).gap(6.0).child(bars).child(labels);
+        }
+
+        let mut list = col().w_full().min_w(0.0).gap(7.0);
+        for (index, (label, value, color)) in items.iter().take(20).enumerate() {
+            let fraction = (*value / max).clamp(0.0, 1.0) as f32;
+            list = list.child(
+                row().w_full().min_w(0.0).gap(8.0).items_center()
+                    .child(text(self.short(label, 22)).font(self.k.ty.small).color(self.soft()).w(128.0).truncate_middle())
+                    .child(
+                        row().grow(1.0).min_w(0.0).h(10.0).radius(5.0).fill(self.k.c.layer_03)
+                            .child(el().w_frac(fraction).h_full().radius(5.0).fill(*color)),
+                    )
+                    .child(
+                        col().w(56.0).items_end().child(
+                            text(format_number(*value)).font(self.k.ty.text_xsmall).color(self.ink()),
+                        ),
+                    )
+                    .key(format!("ui-chart-bar-{}-{index}", self.surface_id)),
+            );
+        }
+        list
+    }
+
+    fn donut(&self, component: &Value) -> El {
+        let items = self.chart_items(component);
+        let total: f64 = items.iter().map(|(_, value, _)| (*value).max(0.0)).sum();
+        if items.is_empty() || total <= 0.0 {
+            return self.fallback("No chart data.");
+        }
+        let size = 148.0f32;
+        let center = size / 2.0;
+        let radius = 56.0f32;
+        let thickness = 18.0f32;
+        let top = center - radius;
+        let bottom = center + radius;
+        let full = format!("M {center} {top} A {radius} {radius} 0 1 1 {center} {bottom} A {radius} {radius} 0 1 1 {center} {top}");
+        let mut shape = Shape::new()
+            .stroke_svg(&full, thickness, LineCap::Butt, self.k.alpha(self.k.c.border_base, 0.55));
+        if items.len() == 1 {
+            shape = shape.stroke_svg(&full, thickness, LineCap::Round, items[0].2);
+        } else {
+            let mut angle = -std::f32::consts::FRAC_PI_2;
+            for (_, value, color) in items.iter().take(12) {
+                let fraction = (*value / total).clamp(0.0, 1.0) as f32;
+                if fraction <= 0.0 {
+                    continue;
+                }
+                if fraction >= 0.999 {
+                    shape = shape.stroke_svg(&full, thickness, LineCap::Round, *color);
+                    angle = -std::f32::consts::FRAC_PI_2;
+                    continue;
+                }
+                let sweep = fraction * std::f32::consts::TAU;
+                let end = angle + sweep;
+                let x0 = center + radius * angle.cos();
+                let y0 = center + radius * angle.sin();
+                let x1 = center + radius * end.cos();
+                let y1 = center + radius * end.sin();
+                let large = if sweep > std::f32::consts::PI { 1 } else { 0 };
+                let path = format!("M {x0} {y0} A {radius} {radius} 0 {large} 1 {x1} {y1}");
+                shape = shape.stroke_svg(&path, thickness, LineCap::Round, *color);
+                angle = end;
+            }
+        }
+        let center_value = component.get("centerValue").map(|value| self.value_text(Some(value)))
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| format_number(total));
+        let center_label = component.get("centerLabel").map(|value| self.value_text(Some(value)))
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "total".into());
+        let ring = el().size(size, size)
+            .child(canvas(shape).absolute(0.0, 0.0).size(size, size))
+            .child(
+                col().absolute(0.0, 0.0).size(size, size).items_center().justify_center().gap(1.0)
+                    .child(text(center_value).font(TextStyle::new(22.0, 650.0)).color(self.ink()))
+                    .child(text(center_label).font(self.k.ty.text_xsmall).color(self.dim())),
+            );
+
+        let mut legend = col().grow(1.0).min_w(0.0).gap(7.0);
+        for (label, value, color) in items.iter().take(12) {
+            let percent = (*value / total * 100.0).round();
+            legend = legend.child(
+                row().w_full().min_w(0.0).gap(7.0).items_center()
+                    .child(el().size(7.0, 7.0).radius(4.0).fill(*color))
+                    .child(text(self.short(label, 28)).font(self.k.ty.small).color(self.ink()).grow(1.0).min_w(0.0).truncate_middle())
+                    .child(text(format!("{percent}%")).font(self.k.ty.text_xsmall).color(self.soft())),
+            );
+        }
+        row().w_full().min_w(0.0).gap(16.0).items_center().child(ring).child(legend)
+    }
+
+    fn tabs(&self, id: &str, component: &Value) -> El {
+        let current = self.value_text(component.get("value"));
+        let action = self.action_for(id, component);
+        let mut group = row().w_full().min_w(0.0).gap(4.0).items_center();
+        let items = self.resolve(component.get("items")).and_then(Value::as_array).cloned().unwrap_or_default();
+        for (index, item) in items.iter().take(12).enumerate() {
+            let label = self.value_text(item.get("label"));
+            let value = item.get("value").cloned().unwrap_or(Value::Null);
+            let selected = self.value_text(item.get("value")) == current;
+            let mut button = Button::new(label)
+                .control_size(ControlSize::Small)
+                .variant(if selected { ButtonVariant::Contrast } else { ButtonVariant::Outline });
+            if let Some(action) = action.clone() {
+                button = button.on_press(move |s: &mut State| {
+                    let mut action = action.clone();
+                    if action.get("context").is_some_and(Value::is_object) {
+                        action["context"]["value"] = value.clone();
+                    }
+                    send_ui_action(s, action);
+                });
+            } else {
+                button = button.disabled(true);
+            }
+            group = group.child(button.build(self.k).key(format!("ui-tab-{}-{id}-{index}", self.surface_id)));
+        }
+        if let Some(title) = component.get("title") {
+            col().w_full().min_w(0.0).gap(6.0)
+                .child(text(self.value_text(Some(title))).font(self.label_font()).color(self.dim()))
+                .child(group)
+        } else {
+            group
+        }
+    }
+
+    fn chart_series(&self, component: &Value) -> Vec<(String, Vec<f64>, Color)> {
+        let default_color = component.get("tone").and_then(Value::as_str)
+            .map(|tone| self.tone_color(tone))
+            .unwrap_or_else(|| self.accent());
+        if let Some(series) = self.resolve(component.get("series")).and_then(Value::as_array) {
+            let mut out = Vec::new();
+            for (index, item) in series.iter().take(6).enumerate() {
+                let values = self.resolve(item.get("values")).and_then(Value::as_array)
+                    .map(|values| values.iter().filter_map(value_number).collect::<Vec<_>>())
+                    .unwrap_or_default();
+                if values.is_empty() {
+                    continue;
+                }
+                let label = item.get("label").map(|value| self.value_text(Some(value)))
+                    .filter(|label| !label.is_empty())
+                    .unwrap_or_else(|| format!("Series {}", index + 1));
+                let color = item.get("tone").and_then(Value::as_str)
+                    .map(|tone| self.tone_color(tone))
+                    .unwrap_or(default_color);
+                out.push((label, values, color));
+            }
+            if !out.is_empty() {
+                return out;
+            }
+        }
+        let items = self.chart_items(component);
+        if !items.is_empty() {
+            return vec![(
+                component.get("title").map(|value| self.value_text(Some(value))).unwrap_or_else(|| "Series".into()),
+                items.iter().map(|(_, value, _)| *value).collect(),
+                default_color,
+            )];
+        }
+        let values = self.chart_values(component);
+        vec![("Series".into(), values, default_color)]
+    }
+
+    fn chart_items(&self, component: &Value) -> Vec<(String, f64, Color)> {
+        let default_color = component.get("tone").and_then(Value::as_str)
+            .map(|tone| self.tone_color(tone))
+            .unwrap_or_else(|| self.accent());
+        let mut items: Vec<(String, f64, Color)> = self.resolve(component.get("items")).and_then(Value::as_array)
+            .map(|items| items.iter().take(32).enumerate().filter_map(|(index, item)| {
+                let value = item.get("value").and_then(value_number)?;
+                let label = item.get("label").map(|label| self.value_text(Some(label)))
+                    .filter(|label| !label.is_empty())
+                    .unwrap_or_else(|| format!("Item {}", index + 1));
+                let color = item.get("tone").and_then(Value::as_str)
+                    .map(|tone| self.tone_color(tone))
+                    .unwrap_or(default_color);
+                Some((label, value, color))
+            }).collect())
+            .unwrap_or_default();
+        if items.is_empty() {
+            let labels = self.chart_labels(component);
+            items = self.chart_values(component).iter().enumerate().map(|(index, value)| {
+                (labels.get(index).cloned().unwrap_or_else(|| format!("Item {}", index + 1)), *value, default_color)
+            }).collect();
+        }
+        items
+    }
+
+    fn chart_values(&self, component: &Value) -> Vec<f64> {
+        self.resolve(component.get("values")).and_then(Value::as_array)
+            .map(|values| values.iter().filter_map(value_number).collect())
+            .unwrap_or_default()
+    }
+
+    fn chart_labels(&self, component: &Value) -> Vec<String> {
+        self.resolve(component.get("labels")).and_then(Value::as_array)
+            .map(|labels| labels.iter().take(32).map(|label| self.value_text(Some(label))).collect())
+            .unwrap_or_default()
+    }
+
+    fn chart_label_row(&self, labels: Vec<String>) -> El {
+        let step = ((labels.len() as f32 / 8.0).ceil() as usize).max(1);
+        let mut row = row().w_full().min_w(0.0).gap(4.0);
+        for (index, label) in labels.iter().enumerate() {
+            if index % step != 0 && index + 1 != labels.len() {
+                continue;
+            }
+            row = row.child(
+                col().grow(1.0).min_w(0.0).items_center()
+                    .child(text(self.short(label, 16)).font(self.k.ty.text_xsmall).color(self.dim()).truncate_middle()),
+            );
+        }
+        row
+    }
+
+    fn chart_legend(&self, series: &[(String, Vec<f64>, Color)]) -> El {
+        let mut legend = row().w_full().min_w(0.0).gap(12.0).items_center();
+        for (label, _, color) in series.iter().take(6) {
+            legend = legend.child(
+                row().gap(4.0).items_center()
+                    .child(el().size(6.0, 6.0).radius(3.0).fill(*color))
+                    .child(text(label.clone()).font(self.k.ty.text_xsmall).color(self.soft())),
+            );
+        }
+        legend
+    }
+
+    fn tone_color(&self, tone: &str) -> Color {
+        match tone {
+            "success" => self.k.c.success.fg,
+            "warn" => self.k.c.warning.fg,
+            "danger" => self.k.c.danger.fg,
+            "info" => self.k.c.info.fg,
+            _ => self.accent(),
+        }
+    }
+
+    fn short(&self, value: &str, max: usize) -> String {
+        let mut out: String = value.chars().take(max).collect();
+        if value.chars().count() > max {
+            out.push('…');
+        }
+        out
     }
 
     fn button(&self, id: &str, component: &Value) -> El {
@@ -542,6 +907,20 @@ impl<'a> Renderer<'a> {
             _ => return (self.k.c.layer_03, self.k.c.text_muted, self.k.c.border_base),
         };
         (colors.bg, colors.fg, colors.border)
+    }
+}
+
+fn value_number(value: &Value) -> Option<f64> {
+    value.as_f64().or_else(|| {
+        value.as_str().and_then(|text| text.trim().trim_end_matches('%').parse().ok())
+    })
+}
+
+fn format_number(value: f64) -> String {
+    if (value - value.round()).abs() < 0.005 {
+        format!("{}", value.round() as i64)
+    } else {
+        format!("{value:.1}")
     }
 }
 

@@ -119,9 +119,10 @@ Use **+ New session** to start a fresh conversation. Maxx assigns a safe fallbac
 
 Maxx can answer with an inline native surface instead of a wall of Markdown: verification dashboards, project overviews, tables, status cards, and small forms. The agent sends allowlisted JSON; Rune renders it with the same theme, typography, and controls as the rest of the app.
 
-- **Components:** `Card`, `Column`, `Row`, `Divider`, `Text`, `Badge`, `Stat`, `KeyValue`, `Table`, `Progress`, `Callout`, `Button`, `TextField`, `Checkbox`, `Select`, and `Slider`. Nested trees, flat component lists, `type`/`kind` aliases, and common tone/variant names are normalized to the catalog.
+- **Components:** `Card`, `Column`, `Row`, `Divider`, `Text`, `Badge`, `Stat`, `KeyValue`, `Table`, `Progress`, `Callout`, `Chart`, `Tabs`, `Button`, `TextField`, `Checkbox`, `Select`, and `Slider`. Nested trees, flat component lists, `type`/`kind` aliases, and common tone/variant names are normalized to the catalog.
+- **Charts:** `Chart` renders native line, area, bar, column, donut/pie, and sparkline views with labels, legends, tones, and optional value labels.
 - **Bindings:** values use `{"@path":"/key"}` against a JSON data model, so an update can refresh a dashboard without rebuilding the transcript.
-- **Actions:** buttons and inputs send a structured `ui.action` back to the agent; the agent can answer, run a tool, or update the surface. Destructive actions still go through the normal approval gate.
+- **Actions:** buttons, tabs, and inputs send a structured `ui.action` back to the agent; the agent can answer, run a tool, or update the surface. Destructive actions still go through the normal approval gate.
 - **Safety:** no HTML, CSS, JavaScript, images, or functions cross the wire. Components are allowlisted; unknown properties are ignored, and depth, node count, text, data size, action context, and table rows are bounded. Obvious secrets are redacted before persistence.
 
 The agent exposes `ui_render`, `ui_update`, and `ui_delete`. See [`docs/agent-ui.md`](docs/agent-ui.md) for the protocol, catalog, renderer mapping, and phased implementation notes.

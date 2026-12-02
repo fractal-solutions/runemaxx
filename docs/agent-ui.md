@@ -158,18 +158,20 @@ Mapping for v0:
 | `Card` | `rune_kit::Card` / styled column |
 | `Row`, `Column` | existing `row()` / `col()` layout helpers |
 | `Divider` | 1 px rule |
-| `Text` | existing Markdown renderer with a safe subset |
+| `Text` | native text with wrap/truncate; no HTML |
 | `Badge` | existing badge treatment / small pill |
 | `Stat` | label, value, optional delta |
 | `KeyValue` | two-column compact table |
-| `Table` | `rune_kit` table; virtualize large bodies |
+| `Table` | compact native rows; large bodies capped |
 | `Progress` | `rune_kit::Progress` |
 | `Callout` | tinted card with info/warn/error tone |
-| `Button` | `rune_kit::Button`; sends `ui.action` or runs a local action |
-| `TextField` | `TextArea` / input control |
+| `Chart` | native `canvas(Shape)` line, area, bar, column, donut/pie, sparkline |
+| `Tabs` | choice row of buttons; sends `ui.action` |
+| `Button` | `rune_kit::Button`; sends `ui.action` |
+| `TextField` | `TextInput` / `TextArea` with local edit state |
 | `Checkbox` | `rune_kit::Checkbox` |
-| `Select` | `rune_kit::Select` |
-| `Slider` | `rune_kit::Slider` |
+| `Select` | selectable option chips; sends `ui.action` |
+| `Slider` | `rune_kit::Slider`; sends `ui.action` on release |
 
 Rules:
 

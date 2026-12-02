@@ -86,8 +86,10 @@ class MockAdapter {
               title: 'Verification',
               components: [
                 { id: 'root', component: 'Card', child: 'body' },
-                { id: 'body', component: 'Column', children: ['title', 'run'] },
+                { id: 'body', component: 'Column', children: ['title', 'chart', 'tabs', 'run'] },
                 { id: 'title', component: 'Text', text: { '@path': '/title' } },
+                { id: 'chart', component: 'Chart', chartType: 'area', title: 'Checks over time', labels: ['Mon', 'Tue', 'Wed'], values: [12, 19, 15], height: 150 },
+                { id: 'tabs', component: 'Tabs', items: [{ label: '7d', value: '7d' }, { label: '30d', value: '30d' }], value: '7d', action: { event: { name: 'set_range' } } },
                 { id: 'run', component: 'Button', child: 'run_label', action: { event: { name: 'run_checks', context: { scope: 'all' }, userMessage: 'Run checks' } } },
                 { id: 'run_label', component: 'Text', text: 'Run checks' },
               ],

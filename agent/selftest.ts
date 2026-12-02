@@ -516,6 +516,8 @@ try {
   const persistedRow = persistedUi.messages.find((message: any) => message.ui?.surfaceId === uiSurfaceId);
   if (!persistedRow) throw new Error('ui surface was not persisted in session.get');
   if (persistedRow.ui.revision !== 1) throw new Error('persisted ui surface has the wrong revision');
+  const persistedChart = persistedRow.ui.components.find((component: any) => component.component === 'Chart');
+  if (persistedChart?.chartType !== 'area') throw new Error('chart surface was not persisted');
   await expectReject(
     request('ui.action', {
       version: '1.0',
