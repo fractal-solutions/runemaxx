@@ -367,6 +367,7 @@ pub struct State {
     pub diff: Option<AppDiff>,
     pub show_settings: bool,
     pub show_processes: bool,
+    pub show_ui_panel: bool,
     pub timeouts: TimeoutSettings,
     pub mcp_servers: Vec<McpServerInfo>,
     pub processes: Vec<ProcessInfo>,
@@ -458,6 +459,7 @@ impl Default for State {
             diff: None,
             show_settings: false,
             show_processes: false,
+            show_ui_panel: false,
             timeouts: TimeoutSettings::default(),
             mcp_servers: Vec::new(),
             processes: Vec::new(),
@@ -1827,8 +1829,16 @@ pub fn copy_process_logs(state: &mut State, tx: &mut Tx, id: String) {
     state.status = "Process logs copied".into();
 }
 
+pub fn toggle_ui_panel(state: &mut State) {
+    state.show_ui_panel = !state.show_ui_panel;
+    if state.show_ui_panel {
+        state.show_processes = false;
+    }
+}
+
 pub fn open_diff(state: &mut State, payload: &DiffPayload) {
     state.diff = Some(AppDiff::new(payload));
+    state.show_ui_panel = false;
 }
 
 pub fn close_diff(state: &mut State) {

@@ -15,8 +15,8 @@ use crate::state::{
     request_project_export, restart_process, retry_turn, save_api_key, save_maxx_home,
     save_mcp_server, save_timeouts, save_web_search, cycle_web_search_provider, select_project, select_session, send_prompt, set_approval_mode,
     set_model, set_provider, set_ui_scale, start_process, stop_process, toggle_auto_approve,
-    toggle_mcp_server, toggle_prefer_mcp_tools, toggle_theme, tool_label, ApprovalMode, ChatMessage, ProcessInfo, Role,
-    SessionMeta, State, TurnPhase,
+    toggle_mcp_server, toggle_prefer_mcp_tools, toggle_theme, toggle_ui_panel, tool_label, ApprovalMode, ChatMessage,
+    ProcessInfo, Role, SessionMeta, State, TurnPhase,
 };
 
 fn scale_text_style(s: TextStyle, scale: f32) -> TextStyle {
@@ -127,17 +127,33 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(turn_banner(s, &k))
         .child(composer(s, &k))
         .child(project_picker(s, &k))
-        .child(splash(s, &k));
+        .child(splash(s, &k))
+        .child(ui_fab(s, &k));
 
     let running = s.processes.iter().filter(|p| p.status == "running").count();
     let failed = s.processes.iter().filter(|p| p.status != "running" && p.exit_code.unwrap_or(0) != 0).count();
+    let ui_count = s.messages.iter().filter(|message| message.ui.is_some()).count();
+    let ui_control = if ui_count > 0 {
+        Button::new(format!("UI {ui_count}"))
+            .control_size(ControlSize::Small)
+            .variant(if s.show_ui_panel { ButtonVariant::Contrast } else { ButtonVariant::Outline })
+            .on_press(toggle_ui_panel)
+            .build(&k)
+            .key("ui-panel-toggle")
+            .w(62.0)
+    } else {
+        el_none()
+    };
     let process_label = if running > 0 { format!("Processes {running}") } else { "Processes".into() };
     let processes_btn = Button::new(process_label)
         .control_size(ControlSize::Small)
         .variant(if s.show_processes { ButtonVariant::Contrast } else { ButtonVariant::Outline })
         .on_press(|s: &mut State| {
             s.show_processes = !s.show_processes;
-            if s.show_processes { refresh_processes(s); }
+            if s.show_processes {
+                s.show_ui_panel = false;
+                refresh_processes(s);
+            }
         })
         .build(&k)
         .key("processes-toggle")
@@ -178,6 +194,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .trailing(
             row().gap(8.0).items_center()
                 .child(status_pill(s, &k))
+                .child(ui_control)
                 .child(diff_control)
                 .child(
                     Button::new(if s.dark { "Dark" } else { "Light" })
@@ -218,7 +235,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .frame_inset(8.0)
         .toolbar_in_panel();
 
-    if s.diff.is_some() && s.show_processes {
+    if s.show_ui_panel {
+        split = split.inspector(&s.inspector, |s: &mut State| &mut s.inspector, ui_panel(s, &k));
+    } else if s.diff.is_some() && s.show_processes {
         split = split.inspector(
             &s.inspector,
             |s: &mut State| &mut s.inspector,
@@ -1227,6 +1246,66 @@ fn surface_view(s: &State, message: &ChatMessage, k: &Kit) -> El {
     message.ui.as_ref()
         .map(|surface| crate::agent_ui::render(surface, s, k))
         .unwrap_or_else(el_none)
+}
+
+fn latest_ui(s: &State) -> Option<&Value> {
+    s.messages.iter().rev().find_map(|message| message.ui.as_ref())
+}
+
+/// A floating shortcut to the newest surface while the transcript is scrolled
+/// away from it. Hidden when the inspector is already open.
+fn ui_fab(s: &State, k: &Kit) -> El {
+    if s.show_ui_panel || latest_ui(s).is_none() || s.show_splash {
+        return el_none();
+    }
+    Button::new("MaxxUI")
+        .control_size(ControlSize::Small)
+        .variant(ButtonVariant::Contrast)
+        .on_press(toggle_ui_panel)
+        .build(k)
+        .key("ui-fab")
+        .pin(None, None, Some(22.0), Some(220.0))
+}
+
+/// A persistent inspector for the newest surface. The toolbar's UI button stays
+/// visible while the transcript scrolls, so a dashboard is never lost above the
+/// composer.
+fn ui_panel(s: &State, k: &Kit) -> El {
+    let Some(surface) = latest_ui(s) else {
+        return col()
+            .key("ui-panel")
+            .w_full()
+            .h_full()
+            .padding(16.0)
+            .child(text("No MaxxUI surface in this session.").font(k.ty.small).color(dim(k)));
+    };
+    let title = surface.get("title").and_then(Value::as_str).unwrap_or("MaxxUI");
+    col()
+        .key("ui-panel")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .padding(12.0)
+        .gap(10.0)
+        .child(
+            row().w_full().min_w(0.0).gap(8.0).items_center()
+                .child(el().size(7.0, 7.0).radius(4.0).fill(accent(k)))
+                .child(text("MAXX UI").font(label(k)).color(dim(k)))
+                .child(text(title.to_owned()).font(k.ty.small_medium).color(ink(k)).truncate_middle().grow(1.0).min_w(0.0))
+                .child(
+                    Button::new("Close")
+                        .control_size(ControlSize::Small)
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(|s: &mut State| s.show_ui_panel = false)
+                        .build(k)
+                        .key("ui-panel-close")
+                        .w(56.0),
+                ),
+        )
+        .child(
+            col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
+                .child(crate::agent_ui::render(surface, s, k)),
+        )
 }
 
 fn message_view(s: &State, message: &ChatMessage, index: usize, prev: Option<Role>, expanded: bool, k: &Kit) -> El {

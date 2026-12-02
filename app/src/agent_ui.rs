@@ -4,7 +4,7 @@
 //! validated on the agent side; this renderer still degrades to a compact
 //! fallback instead of panicking on malformed or truncated state.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rune::{Color, El, LineCap, Shape, TextEdit, TextStyle, canvas, col, el, row, text};
 use rune_kit::{
@@ -23,6 +23,8 @@ struct Renderer<'a> {
     title: String,
     revision: u64,
     components: HashMap<&'a str, &'a Value>,
+    /// Components owned by Tabs items. They render only through the selected tab.
+    panel_ids: HashSet<&'a str>,
     data: &'a Value,
     state: &'a State,
     k: &'a Kit,
@@ -35,14 +37,22 @@ impl<'a> Renderer<'a> {
         let revision = surface.get("revision").and_then(Value::as_u64).unwrap_or(1);
         let data = surface.get("data").unwrap_or(&Value::Null);
         let mut components = HashMap::new();
+        let mut panel_ids = HashSet::new();
         if let Some(items) = surface.get("components").and_then(Value::as_array) {
             for item in items {
                 if let Some(id) = item.get("id").and_then(Value::as_str) {
                     components.insert(id, item);
                 }
+                if item.get("component").and_then(Value::as_str) == Some("Tabs") {
+                    for tab in item.get("items").and_then(Value::as_array).into_iter().flatten() {
+                        if let Some(panel) = tab.get("child").and_then(Value::as_str) {
+                            panel_ids.insert(panel);
+                        }
+                    }
+                }
             }
         }
-        Renderer { surface_id, title, revision, components, data, state, k }
+        Renderer { surface_id, title, revision, components, panel_ids, data, state, k }
     }
 
     fn component(&self, id: &str, depth: usize) -> El {
@@ -104,10 +114,14 @@ impl<'a> Renderer<'a> {
             );
         }
         if let Some(child) = component.get("child").and_then(Value::as_str) {
-            card = card.child(self.component(child, depth + 1));
+            if !self.panel_ids.contains(child) {
+                card = card.child(self.component(child, depth + 1));
+            }
         } else if let Some(children) = component.get("children").and_then(Value::as_array) {
             for child in children.iter().filter_map(Value::as_str) {
-                card = card.child(self.component(child, depth + 1));
+                if !self.panel_ids.contains(child) {
+                    card = card.child(self.component(child, depth + 1));
+                }
             }
         }
         card
@@ -126,7 +140,9 @@ impl<'a> Renderer<'a> {
         };
         for child in component.get("children").and_then(Value::as_array).into_iter().flatten() {
             if let Some(id) = child.as_str() {
-                column = column.child(self.component(id, depth + 1));
+                if !self.panel_ids.contains(id) {
+                    column = column.child(self.component(id, depth + 1));
+                }
             }
         }
         column
@@ -145,7 +161,9 @@ impl<'a> Renderer<'a> {
         };
         for child in component.get("children").and_then(Value::as_array).into_iter().flatten() {
             if let Some(id) = child.as_str() {
-                line = line.child(self.row_item(id, depth + 1));
+                if !self.panel_ids.contains(id) {
+                    line = line.child(self.row_item(id, depth + 1));
+                }
             }
         }
         line
