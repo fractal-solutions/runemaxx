@@ -16,7 +16,7 @@ static UI_ICON: Icon = Icon {
 
 use crate::state::{
     answer_approval, cancel_delete_project, clear_diagnostics, close_diff, confirm_delete_project, toggle_diagnostics,
-    copy_process_logs, create_project, cycle_approval_mode, delete_session, diagnostics_text,
+    copy_process_logs, create_project, delete_session, diagnostics_text,
     new_session, refresh_process_logs, refresh_processes, remove_mcp_server, remove_process, request_delete_project,
     toggle_process_expanded, toggle_tool_expanded,
     request_project_export, restart_process, retry_turn, save_api_key, save_maxx_home,
@@ -901,15 +901,42 @@ fn settings(s: &State, k: &Kit) -> El {
             .child(ui_scale_settings(s, k)),
         SettingsTab::Behavior => col().w_full().min_w(0.0).gap(10.0)
             .child(
+                col().w_full().min_w(0.0).gap(6.0)
+                    .child(
+                        row().w_full().min_w(0.0).gap(8.0).items_center().flex_wrap()
+                            .child(text("SESSION MODE").font(label(k)).color(dim(k)))
+                            .children([ApprovalMode::Ask, ApprovalMode::Auto, ApprovalMode::Locked, ApprovalMode::Full].into_iter().map(|m| {
+                                let selected = s.selected_mode() == m;
+                                let is_full = m == ApprovalMode::Full;
+                                Button::new(m.label())
+                                    .control_size(ControlSize::Small)
+                                    .variant(if selected { if is_full { ButtonVariant::Danger } else { ButtonVariant::Contrast } } else { ButtonVariant::Outline })
+                                    .on_press(move |s: &mut State| set_approval_mode(s, m))
+                                    .build(k)
+                                    .key(format!("behavior-mode-{}", m.wire()))
+                                    .w(if is_full { 76.0 } else { 78.0 })
+                            }))
+                            .child(text(s.selected_mode().detail()).font(k.ty.small).color(soft(k)).w_full().min_w(0.0).wrap()),
+                    )
+                    .child(if s.confirm_full_mode {
+                        row().w_full().min_w(0.0).gap(8.0).items_center().padding(8.0).radius(8.0)
+                            .fill(k.c.danger.bg).border(1.0, danger(k))
+                            .child(text("Unsafe: Allow all runs every action, including destructive shell/file commands and public binds, with no approval prompts. Click Allow all again to confirm.").font(k.ty.small).color(danger(k)).grow(1.0).min_w(0.0).wrap())
+                    } else if s.selected_mode() == ApprovalMode::Full {
+                        row().w_full().min_w(0.0).gap(8.0).items_center().padding(8.0).radius(8.0)
+                            .fill(k.c.danger.bg).border(1.0, danger(k))
+                            .child(text("Allow all is active. No approval prompts will be shown.").font(k.ty.small).color(danger(k)).grow(1.0).min_w(0.0).wrap())
+                    } else { el_none() })
+            )
+            .child(
                 row().w_full().min_w(0.0).gap(8.0).items_center().flex_wrap()
                     .child(text("DEFAULT").font(label(k)).color(dim(k)))
-                    .child(cycle_approval_mode_button(s, k))
                     .child(
-                        Button::new(if s.auto_approve { "Default: Auto-safe" } else { "Default: Ask" })
+                        Button::new(if s.auto_approve { "New sessions: Auto-safe" } else { "New sessions: Ask" })
                             .control_size(ControlSize::Small).variant(ButtonVariant::Outline)
                             .on_press(toggle_auto_approve).build(k).key("default-approval"),
                     )
-                    .child(text(format!("New sessions start in {} mode. {}", if s.auto_approve { "Auto-safe" } else { "Ask" }, if s.auto_approve { "Safe actions run automatically; risky actions still prompt." } else { "Approval-gated actions prompt before running." })).font(k.ty.small).color(soft(k)).w_full().min_w(0.0).wrap()),
+                    .child(text(if s.auto_approve { "New sessions start in Auto-safe. Risky actions still prompt." } else { "New sessions start in Ask. Approval-gated actions prompt." }).font(k.ty.small).color(soft(k)).w_full().min_w(0.0).wrap()),
             ),
         SettingsTab::Timeouts => timeout_settings(s, k),
         SettingsTab::Web => web_search_settings(s, k),
@@ -1152,16 +1179,6 @@ fn mcp_settings(s: &State, k: &Kit) -> El {
                         .child(Button::new("Add server").control_size(ControlSize::Small).variant(ButtonVariant::Contrast).on_press(save_mcp_server).build(k).key("mcp-add-server").w(88.0)),
                 ),
         )
-}
-
-fn cycle_approval_mode_button(s: &State, k: &Kit) -> El {
-    Button::new(format!("Mode · {}", s.selected_mode().label()))
-        .control_size(ControlSize::Small)
-        .variant(ButtonVariant::Outline)
-        .on_press(cycle_approval_mode)
-        .build(k)
-        .key("approval-mode-cycle")
-        .w(108.0)
 }
 
 fn transcript(s: &State, k: &Kit) -> El {

@@ -152,7 +152,7 @@ async function loadSessionsFromDisk(): Promise<void> {
           llmMessages: Array.isArray(data.llmMessages) ? data.llmMessages : [],
           display,
           running: false,
-          approvalMode: ['ask', 'auto', 'locked'].includes(data.approvalMode) ? data.approvalMode : 'ask',
+          approvalMode: ['ask', 'auto', 'locked', 'full'].includes(data.approvalMode) ? data.approvalMode : 'ask',
           allowed: new Set(Array.isArray(data.allowed) ? data.allowed.filter((x: unknown) => typeof x === 'string') : []),
           titleToken: Number(data.titleToken) || 0,
           titlePending: Boolean(data.titlePending),
@@ -538,7 +538,7 @@ channel
       models: p.models,
       needsKey: p.needsKey,
     })),
-    approvalModes: ['ask', 'auto', 'locked'],
+    approvalModes: ['ask', 'auto', 'locked', 'full'],
     config: publicConfig(config),
     ...(await workspacePayload()),
     tools: registry.definitions().map(tool => ({
@@ -720,7 +720,7 @@ channel
     const session = getSession(String(params.sessionId ?? ''));
     // Accept display-cased values from older UI builds too ("Auto", "Locked").
     const mode = String(params.mode ?? '').trim().toLowerCase();
-    if (!['ask', 'auto', 'locked'].includes(mode)) throw new Error(`Unknown approval mode: ${mode}`);
+    if (!['ask', 'auto', 'locked', 'full'].includes(mode)) throw new Error(`Unknown approval mode: ${mode}`);
     session.approvalMode = mode as ApprovalMode;
     session.allowed.clear();
     session.updatedAt = Date.now();

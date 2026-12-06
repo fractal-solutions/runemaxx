@@ -296,6 +296,7 @@ export class McpManager {
       ...this.deps,
       approve: async (toolName, approvalArgs, reason, preview, options) => {
         const policy = this.deps.policy(String(approvalArgs.sessionId ?? ''));
+        if (policy.mode === 'full') return;
         const force = dangerous || policy.mode === 'locked';
         if (!force && (policy.mode === 'auto' || policy.allowed.has(`${toolName}:${serverId}:${tool}`))) return;
         const response = await this.deps.requestApproval({

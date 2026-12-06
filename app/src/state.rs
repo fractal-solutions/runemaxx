@@ -23,6 +23,7 @@ pub enum ApprovalMode {
     Ask,
     Auto,
     Locked,
+    Full,
 }
 
 /// Explicit turn phase. `busy` alone could not tell a retry from a fresh run or a stop.
@@ -54,6 +55,7 @@ impl ApprovalMode {
             ApprovalMode::Ask => "Ask",
             ApprovalMode::Auto => "Auto-safe",
             ApprovalMode::Locked => "Review all",
+            ApprovalMode::Full => "Allow all",
         }
     }
 
@@ -62,6 +64,7 @@ impl ApprovalMode {
             ApprovalMode::Ask => "Prompt before approval-gated actions",
             ApprovalMode::Auto => "Run safe actions automatically; risky actions still prompt",
             ApprovalMode::Locked => "Prompt before every action, including safe ones",
+            ApprovalMode::Full => "Runs everything with no approval prompts. Unsafe.",
         }
     }
 
@@ -71,6 +74,7 @@ impl ApprovalMode {
             ApprovalMode::Ask => "ask",
             ApprovalMode::Auto => "auto",
             ApprovalMode::Locked => "locked",
+            ApprovalMode::Full => "full",
         }
     }
 
@@ -78,7 +82,8 @@ impl ApprovalMode {
         match self {
             ApprovalMode::Ask => ApprovalMode::Auto,
             ApprovalMode::Auto => ApprovalMode::Locked,
-            ApprovalMode::Locked => ApprovalMode::Ask,
+            ApprovalMode::Locked => ApprovalMode::Full,
+            ApprovalMode::Full => ApprovalMode::Ask,
         }
     }
 }
@@ -391,6 +396,7 @@ pub struct State {
     pub diff: Option<AppDiff>,
     pub show_settings: bool,
     pub settings_tab: SettingsTab,
+    pub confirm_full_mode: bool,
     pub show_processes: bool,
     pub show_ui_panel: bool,
     pub timeouts: TimeoutSettings,
@@ -485,6 +491,7 @@ impl Default for State {
             diff: None,
             show_settings: false,
             settings_tab: SettingsTab::Model,
+            confirm_full_mode: false,
             show_processes: false,
             show_ui_panel: false,
             timeouts: TimeoutSettings::default(),
@@ -1413,8 +1420,18 @@ pub fn answer_approval(state: &mut State, index: usize, approved: bool, always: 
 }
 
 pub fn set_approval_mode(state: &mut State, mode: ApprovalMode) {
+    if mode == ApprovalMode::Full && !state.confirm_full_mode {
+        state.confirm_full_mode = true;
+        state.status = "Allow all is unsafe: runs every action, including destructive commands, with no approval. Click Allow all again to confirm.".into();
+        push_diagnostic(state, "Approval mode warning: Allow all disables approval prompts for all actions, including destructive commands.");
+        return;
+    }
+    if mode != ApprovalMode::Full {
+        state.confirm_full_mode = false;
+    }
     let session_id = state.selected.clone();
     if session_id.is_empty() {
+        state.confirm_full_mode = false;
         return;
     }
     if let Some(session) = state.sessions.iter_mut().find(|s| s.id == session_id) {
@@ -1423,14 +1440,9 @@ pub fn set_approval_mode(state: &mut State, mode: ApprovalMode) {
     if let Some(bridge) = bridge(state) {
         bridge.request("session.setApproval", json!({ "sessionId": session_id, "mode": mode.wire() }));
     }
-    state.status = format!("Approval · {} — {}", mode.label(), mode.detail());
+    state.confirm_full_mode = false;
+    state.status = format!("Approval: {} - {}", mode.label(), mode.detail());
 }
-
-pub fn cycle_approval_mode(state: &mut State) {
-    let next = state.selected_mode().next();
-    set_approval_mode(state, next);
-}
-
 pub fn set_provider(state: &mut State, provider: String) {
     let model = state.providers.iter().find(|p| p.id == provider)
         .map(|p| p.default_model.clone())
