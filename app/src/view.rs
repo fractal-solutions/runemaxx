@@ -373,7 +373,7 @@ fn sidebar(s: &State, k: &Kit) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .gap(6.0)
+        .gap(3.0)
         .scroll(ScrollSpec::stick_bottom());
 
     for session in &s.sessions {
@@ -422,10 +422,10 @@ fn session_row(session: &SessionMeta, selected: bool, k: &Kit) -> El {
     row()
         .key(format!("session-{}", session.id))
         .w_full()
-        .min_h(28.0)
+        .min_h(22.0)
         .min_w(0.0)
         .px(6.0)
-        .py(4.0)
+        .py(1.0)
         .gap(6.0)
         .items_center()
         .fill(if selected { k.c.layer_03 } else { k.alpha(k.c.page, 0.0) })
