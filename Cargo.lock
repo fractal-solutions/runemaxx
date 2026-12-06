@@ -2894,7 +2894,7 @@ dependencies = [
 
 [[package]]
 name = "runemaxx"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "rune",
  "rune-kit",
