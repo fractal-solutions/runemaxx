@@ -338,6 +338,7 @@ function record(session: Session, method: string, params: any): void {
       text: '',
       name: String(params.name),
       args: params.args ?? {},
+      running: true,
     });
   } else if (method === 'tool.end') {
     const message = session.display.find(m => m.id === params.id && m.role === 'tool');
@@ -345,6 +346,7 @@ function record(session: Session, method: string, params: any): void {
       message.result = params.result ?? null;
       message.diff = params.diff ?? null;
       message.error = params.error ? String(params.error) : undefined;
+      message.running = false;
     }
   } else if (method === 'ui.message') {
     recordUiMessage(session, params);
@@ -503,6 +505,10 @@ async function startTurn(session: Session, text: string, replay: boolean, modelC
         text: `${kind === 'cancelled' ? 'Stopped' : 'Error'}: ${message}`,
       });
     } finally {
+      // Any tool still marked in-flight when the turn stops is no longer running.
+      for (const item of session.display) {
+        if (item.role === 'tool') item.running = false;
+      }
       session.running = false;
       session.controller = undefined;
       channel.event('session.updated', sessionMeta(session));

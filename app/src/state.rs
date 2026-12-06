@@ -94,6 +94,8 @@ pub struct ChatMessage {
     pub role: Role,
     pub text: String,
     pub streaming: bool,
+    /// Tool row is still executing; used to show a working state before the result arrives.
+    pub running: bool,
     pub name: String,
     pub args: Value,
     pub result: Option<Value>,
@@ -110,6 +112,7 @@ impl ChatMessage {
             role,
             text: String::new(),
             streaming: false,
+            running: false,
             name: String::new(),
             args: Value::Null,
             result: None,
@@ -740,6 +743,7 @@ fn message_from_value(value: &Value) -> Option<ChatMessage> {
     let mut message = ChatMessage::new(id, role);
     message.text = text(value, "text");
     message.streaming = bool_value(value, "streaming");
+    message.running = bool_value(value, "running");
     message.name = text(value, "name");
     message.args = value.get("args").cloned().unwrap_or(Value::Null);
     message.result = value.get("result").cloned();
@@ -835,6 +839,7 @@ pub fn apply_event(state: &mut State, method: &str, params: &Value) {
             let mut message = ChatMessage::new(text(params, "id"), Role::Tool);
             message.name = text(params, "name");
             message.args = params.get("args").cloned().unwrap_or(Value::Null);
+            message.running = true;
             state.messages.push(message);
         }
         "tool.end" if relevant_event(state, params) => {
@@ -848,6 +853,7 @@ pub fn apply_event(state: &mut State, method: &str, params: &Value) {
                 message.result = params.get("result").cloned();
                 message.error = params.get("error").and_then(Value::as_str).map(str::to_owned);
                 message.diff = diff.clone();
+                message.running = false;
             }
             if let Some(error) = params.get("error").and_then(Value::as_str) {
                 push_diagnostic(state, format!("{}: {}", tool_label(&text(params, "name")), error));
@@ -870,6 +876,10 @@ pub fn apply_event(state: &mut State, method: &str, params: &Value) {
             }
         }
         "turn.end" if relevant_event(state, params) => {
+            // A finished turn cannot still have a running tool; clear stale spinners.
+            for message in state.messages.iter_mut().filter(|m| m.role == Role::Tool) {
+                message.running = false;
+            }
             let session_id = text(params, "sessionId");
             let ok = bool_value(params, "ok");
             let kind = text(params, "kind");
@@ -1942,7 +1952,7 @@ pub fn seed_chat(state: &mut State) {
     state.messages = vec![
         ChatMessage { id: "u1".into(), role: Role::User, text: "Add jitter to the retry backoff in src/net/backoff.rs".into(), ..ChatMessage::new("u1".into(), Role::User) },
         ChatMessage { id: "a1".into(), role: Role::Assistant, text: "I’ll read the current backoff implementation first, then patch the delay calculation.\n\nThe change adds a small random component so clients that failed together do not retry in lockstep.".into(), ..ChatMessage::new("a1".into(), Role::Assistant) },
-        ChatMessage { id: "t1".into(), role: Role::Tool, text: String::new(), streaming: false, name: "repo_read_file".into(), args: json!({"path":"src/net/backoff.rs"}), result: Some(json!({"bytes":412})), diff: None, error: None, ui: None },
+        ChatMessage { id: "t1".into(), role: Role::Tool, text: String::new(), streaming: false, running: false, name: "repo_read_file".into(), args: json!({"path":"src/net/backoff.rs"}), result: Some(json!({"bytes":412})), diff: None, error: None, ui: None },
     ];
     state.draft = TextEdit::new("Looks good, run the tests");
 }

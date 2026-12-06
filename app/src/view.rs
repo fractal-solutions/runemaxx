@@ -1384,7 +1384,9 @@ fn message_view(s: &State, message: &ChatMessage, index: usize, prev: Option<Rol
         }
         Role::Tool => {
             let failed = message.error.is_some();
-            let tone = if failed { danger(k) } else { success(k) };
+            let running = message.running && !failed;
+            let tone = if failed { danger(k) } else if running { accent(k) } else { success(k) };
+            let status = if failed { "FAILED" } else if running { "WORKING" } else { "OK" };
             let toggle_id = message.id.clone();
             let chevron = if expanded { "▾" } else { "▸" };
             let detail_hint = if expanded { "Hide details" } else { "Show details" };
@@ -1410,7 +1412,7 @@ fn message_view(s: &State, message: &ChatMessage, index: usize, prev: Option<Rol
                         .child(text(tool_label(&message.name)).font(k.ty.small_medium).color(ink(k)).truncate_middle().shrink())
                         .child(row().grow(1.0))
                         .child(text(detail_hint).font(label(k)).color(dim(k)))
-                        .child(text(if failed { "FAILED" } else { "OK" }).font(label(k)).color(tone)),
+                        .child(text(status).font(label(k)).color(tone)),
                 )
                 .child(
                     text(tool_args_label(&message.name, &message.args))
@@ -1422,6 +1424,12 @@ fn message_view(s: &State, message: &ChatMessage, index: usize, prev: Option<Rol
                 card = card.child(
                     text(error.clone()).font(k.ty.small).color(tone)
                         .wrap().max_lines(if expanded { 20 } else { 3 }).min_w(0.0).shrink().selectable(true),
+                );
+            } else if running {
+                card = card.child(
+                    text("Working - waiting for the tool to finish...")
+                        .font(k.ty.small).color(tone)
+                        .wrap().max_lines(2).min_w(0.0).shrink(),
                 );
             } else {
                 card = card.child(
