@@ -548,6 +548,10 @@ channel
       parameters: tool.parameters,
     })),
   }))
+  .on('mcp.list', async () => {
+    mcp.emitStatuses(config);
+    return { servers: mcp.listStatuses(config) };
+  })
   .on('config.set', async params => {
     const next = { ...config };
     const providerChanged = typeof params.provider === 'string' && params.provider !== config.provider;
@@ -772,6 +776,8 @@ await loadSessionsFromDisk();
 await mcp.refresh(config);
 
 // Keep stderr for diagnostics; stdout is reserved for the protocol.
+channel.event('config.changed', publicConfig(config));
+mcp.emitStatuses(config);
 process.stderr.write(`[runemaxx] ready (provider=${config.provider}, maxxHome=${config.maxxHome}, cwd=${config.cwd})\n`);
 
 const reader = Bun.stdin.stream().getReader();

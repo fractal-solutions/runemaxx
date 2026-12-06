@@ -311,6 +311,28 @@ pub struct Approval {
     pub dangerous: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsTab {
+    Model,
+    Behavior,
+    Timeouts,
+    Web,
+    Mcp,
+}
+
+impl SettingsTab {
+    pub const ALL: [SettingsTab; 5] = [SettingsTab::Model, SettingsTab::Behavior, SettingsTab::Timeouts, SettingsTab::Web, SettingsTab::Mcp];
+    pub fn label(self) -> &'static str {
+        match self {
+            SettingsTab::Model => "Model",
+            SettingsTab::Behavior => "Behavior",
+            SettingsTab::Timeouts => "Timeouts",
+            SettingsTab::Web => "Web search",
+            SettingsTab::Mcp => "MCP",
+        }
+    }
+}
+
 pub struct State {
     pub cwd: String,
     pub maxx_home: String,
@@ -368,6 +390,7 @@ pub struct State {
     pub mcp_env_refs_edit: TextEdit,
     pub diff: Option<AppDiff>,
     pub show_settings: bool,
+    pub settings_tab: SettingsTab,
     pub show_processes: bool,
     pub show_ui_panel: bool,
     pub timeouts: TimeoutSettings,
@@ -461,6 +484,7 @@ impl Default for State {
             mcp_env_refs_edit: TextEdit::new(""),
             diff: None,
             show_settings: false,
+            settings_tab: SettingsTab::Model,
             show_processes: false,
             show_ui_panel: false,
             timeouts: TimeoutSettings::default(),
@@ -910,13 +934,17 @@ pub fn apply_event(state: &mut State, method: &str, params: &Value) {
             let ok = bool_value(params, "ok");
             let count = params.get("toolCount").and_then(Value::as_u64).unwrap_or(0);
             let error = text(params, "error");
+            let enabled = params.get("enabled").and_then(Value::as_bool);
             if let Some(info) = state.mcp_servers.iter_mut().find(|s| s.id.eq_ignore_ascii_case(&server)) {
+                if let Some(v) = enabled { info.enabled = v; }
                 info.loading = false;
                 info.tool_count = count;
                 info.error = error.clone();
-                info.status = if ok { "connected".into() } else { "error".into() };
+                info.status = if !info.enabled { "disabled".into() } else if ok { "connected".into() } else { "error".into() };
             }
-            if ok {
+            if enabled == Some(false) {
+                // disabled: no noisy status line
+            } else if ok {
                 state.status = format!("MCP {server} connected · {count} tools loaded");
             } else {
                 push_diagnostic(state, format!("MCP {server} failed: {error}"));
@@ -1077,6 +1105,9 @@ pub fn apply_response(
             if let Some(providers) = result.get("providers").and_then(Value::as_array) {
                 state.providers = providers.iter().filter_map(|p| serde_json::from_value(p.clone()).ok()).collect();
             }
+            if let Some(config) = result.get("config") {
+                apply_config(state, config);
+            }
             apply_workspace(state, result);
             state.show_splash = false;
             let mock = result.get("config").and_then(|c| c.get("mock")).and_then(Value::as_bool)
@@ -1087,6 +1118,24 @@ pub fn apply_response(
             } else {
                 "Ready · runemaxx agent connected".into()
             };
+        }
+        "mcp.list" => {
+            if let Some(servers) = result.get("servers").and_then(Value::as_array) {
+                for server in servers {
+                    let server_id = server.get("serverId").and_then(Value::as_str).unwrap_or_default().to_string();
+                    let ok = server.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                    let tool_count = server.get("toolCount").and_then(Value::as_u64).unwrap_or(0);
+                    let error = server.get("error").and_then(Value::as_str).unwrap_or_default().to_string();
+                    let enabled = server.get("enabled").and_then(Value::as_bool);
+                    if let Some(info) = state.mcp_servers.iter_mut().find(|s| s.id.eq_ignore_ascii_case(&server_id)) {
+                        if let Some(enabled) = enabled { info.enabled = enabled; }
+                        info.loading = false;
+                        info.tool_count = tool_count;
+                        info.error = error;
+                        info.status = if !info.enabled { "disabled".into() } else if ok { "connected".into() } else { "error".into() };
+                    }
+                }
+            }
         }
         "config.set" => {
             let config = result.get("config").unwrap_or(result);

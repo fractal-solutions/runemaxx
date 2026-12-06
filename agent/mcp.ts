@@ -178,12 +178,28 @@ export class McpManager {
   private readonly connections = new Map<string, McpConnection>();
   private readonly registered = new Map<string, string[]>();
   private signature = '';
+  private readonly statuses = new Map<string, { ok: boolean; toolCount: number; error?: string; enabled: boolean }>();
 
   constructor(
     private readonly registry: ToolRegistry,
     private readonly deps: ToolDeps,
     private readonly notify: (method: string, params: Record<string, unknown>) => void,
   ) {}
+
+  listStatuses(config: AgentConfig): Array<{ serverId: string; ok: boolean; toolCount: number; error?: string; enabled: boolean }> {
+    return config.mcpServers.map(server => {
+      const live = this.statuses.get(server.id);
+      if (!server.enabled) return { serverId: server.id, ok: false, toolCount: 0, enabled: false };
+      if (live) return { serverId: server.id, ...live, enabled: server.enabled };
+      return { serverId: server.id, ok: false, toolCount: 0, enabled: server.enabled, error: 'Not connected yet.' };
+    });
+  }
+
+  emitStatuses(config: AgentConfig): void {
+    for (const status of this.listStatuses(config)) {
+      this.notify('mcp.status', { serverId: status.serverId, ok: status.ok, toolCount: status.toolCount, error: status.error, enabled: status.enabled });
+    }
+  }
 
   private unregisterServer(serverId: string): void {
     for (const name of this.registered.get(serverId) ?? []) this.registry.unregister(name);
@@ -194,7 +210,10 @@ export class McpManager {
 
   async refresh(config: AgentConfig): Promise<void> {
     const signature = JSON.stringify({ servers: config.mcpServers, timeout: config.timeouts.mcpMs });
-    if (signature === this.signature) return;
+    if (signature === this.signature) {
+      this.emitStatuses(config);
+      return;
+    }
     this.signature = signature;
     for (const serverId of [...this.registered.keys(), ...this.connections.keys()]) {
       if (!config.mcpServers.some(server => server.id === serverId && server.enabled)) this.unregisterServer(serverId);
@@ -202,6 +221,8 @@ export class McpManager {
     for (const server of config.mcpServers) {
       if (!server.enabled) {
         this.unregisterServer(server.id);
+        this.statuses.set(server.id, { ok: false, toolCount: 0, enabled: false });
+        this.notify('mcp.status', { serverId: server.id, ok: false, toolCount: 0, enabled: false });
         continue;
       }
       this.unregisterServer(server.id);
@@ -231,18 +252,22 @@ export class McpManager {
           }));
         }
         this.registered.set(server.id, names);
-        this.notify('mcp.status', { serverId: server.id, ok: true, toolCount: names.length });
+        this.statuses.set(server.id, { ok: true, toolCount: names.length, enabled: true });
+        this.notify('mcp.status', { serverId: server.id, ok: true, toolCount: names.length, enabled: true });
       } catch (error) {
         this.unregisterServer(server.id);
         const raw = error instanceof Error ? error.message : String(error);
         const hint = /ENOENT|Executable not found|not found in \$PATH/i.test(raw)
           ? `Command "${server.command}" not found. Install it or update the MCP server command in Controls.`
           : '';
+        const message = hint ? `${hint} (${raw})` : raw;
+        this.statuses.set(server.id, { ok: false, toolCount: 0, error: message, enabled: true });
         this.notify('mcp.status', {
           serverId: server.id,
           ok: false,
           toolCount: 0,
-          error: hint ? `${hint} (${raw})` : raw,
+          error: message,
+          enabled: true,
         });
       }
     }
