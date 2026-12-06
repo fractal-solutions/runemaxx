@@ -21,6 +21,20 @@ interface Pending {
 
 const safeName = (value: string): string => value.replace(/[^A-Za-z0-9_]/g, '_').replace(/^_+|_+$/g, '') || 'tool';
 
+/**
+ * The agent injects `sessionId` into every tool call for approval tracking.
+ * MCP servers validate their arguments strictly, so never forward harness-only
+ * keys unless the server explicitly declares them in its input schema.
+ */
+export function forwardToolArgs(args: Record<string, unknown>, declared?: Set<string>): Record<string, unknown> {
+  const forwarded: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(args)) {
+    if (key === 'sessionId' && !declared?.has(key)) continue;
+    forwarded[key] = value;
+  }
+  return forwarded;
+}
+
 function mcpToolName(serverId: string, tool: string): string {
   const full = `mcp_${safeName(serverId)}_${safeName(tool)}`;
   return full.length <= 120 ? full : `${full.slice(0, 110)}_${full.slice(-9)}`;
@@ -237,18 +251,20 @@ export class McpManager {
           const name = mcpToolName(server.id, tool.name);
           const sideEffect = /^(?:get|list|read|search|describe|inspect|query|fetch)/i.test(tool.name) ? 'read' : 'write';
           names.push(name);
+          const schema = tool.inputSchema && typeof tool.inputSchema === 'object'
+            ? tool.inputSchema
+            : { type: 'object', properties: {} };
+          const declared = new Set<string>(Object.keys(schema.properties ?? {}));
           this.registry.register(new ToolSpec({
             name,
             description: `[${server.id}] ${tool.description || tool.name}`,
-            parameters: tool.inputSchema && typeof tool.inputSchema === 'object'
-              ? tool.inputSchema
-              : { type: 'object', properties: {} },
+            parameters: schema,
             capabilities: sideEffect === 'read' ? ['read'] : ['write'],
             permissions: ['internal'],
             sideEffect,
             timeoutMs: config.timeouts.mcpMs,
             metadata: { mcpServer: server.id, mcpTool: tool.name, permissions: server.permissions },
-            execute: async (args: Record<string, unknown>, ctx: any) => this.call(server.id, tool.name, name, args, sideEffect, ctx?.signal),
+            execute: async (args: Record<string, unknown>, ctx: any) => this.call(server.id, tool.name, name, args, sideEffect, ctx?.signal, declared),
           }));
         }
         this.registered.set(server.id, names);
@@ -280,6 +296,7 @@ export class McpManager {
     args: Record<string, unknown>,
     sideEffect: 'read' | 'write',
     signal?: AbortSignal,
+    declared?: Set<string>,
   ): Promise<any> {
     const connection = this.connections.get(serverId);
     if (!connection) throw new Error(`MCP server ${serverId} is not connected.`);
@@ -319,7 +336,7 @@ export class McpManager {
       `${tool}\n${JSON.stringify(args).slice(0, 400)}`,
       { dangerous, key: `${serverId}:${tool}` },
     );
-    return connection.callTool(tool, args);
+    return connection.callTool(tool, forwardToolArgs(args, declared));
   }
 
   closeAll(): void {

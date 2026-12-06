@@ -9,6 +9,7 @@ import { sessionTitle } from './titles';
 import { DEFAULT_TIMEOUTS } from './config';
 import { ProcessRegistry } from './processes';
 import { createToolRegistry } from './tools';
+import { forwardToolArgs } from './mcp';
 import { MAXXUI_CATALOG_ID, applyUiMessage, parseUiAction, parseUiMessage, surfacesFromDisplay } from './ui';
 
 const root = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
@@ -571,11 +572,19 @@ try {
     throw new Error('destructive ui action bypassed the approval gate');
   }
 
+  // Harness bookkeeping must never leak into strict MCP server schemas.
+  const stripped = forwardToolArgs({ sessionId: 's1', path: 'a.dll' }, new Set(['path']));
+  if ('sessionId' in stripped || stripped.path !== 'a.dll') {
+    throw new Error('MCP args leaked sessionId or dropped a declared argument');
+  }
+  const declared = forwardToolArgs({ sessionId: 's1' }, new Set(['sessionId']));
+  if (declared.sessionId !== 's1') throw new Error('MCP args dropped a declared sessionId');
+
   console.log(
     `PASS: ${expectedTools.length} qflow tools, mock turn (${deltas.length} deltas), retry=ok, ` +
     `approval gate=${approval.params.tool}, dangerous gate=${dangerousApproval.params.tool}, mode=locked, ` +
     `SQLite tools, ZIP export + typed delete, project + MAXX home settable, ` +
-    `process lifecycle + public-bind gate, MaxxUI render/action`,
+    `process lifecycle + public-bind gate, MaxxUI render/action, MCP arg sanitization`,
   );
 } catch (error) {
   failed = true;
