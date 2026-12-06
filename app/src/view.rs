@@ -422,11 +422,11 @@ fn session_row(session: &SessionMeta, selected: bool, k: &Kit) -> El {
     row()
         .key(format!("session-{}", session.id))
         .w_full()
-        .min_h(30.0)
+        .min_h(28.0)
         .min_w(0.0)
-        .px(8.0)
-        .py(5.0)
-        .gap(8.0)
+        .px(6.0)
+        .py(4.0)
+        .gap(6.0)
         .items_center()
         .fill(if selected { k.c.layer_03 } else { k.alpha(k.c.page, 0.0) })
         .border(1.0, if selected { k.alpha(accent(k), 0.45) } else { k.alpha(k.c.page, 0.0) })
@@ -448,7 +448,7 @@ fn session_row(session: &SessionMeta, selected: bool, k: &Kit) -> El {
                 .on_press(move |s: &mut State| delete_session(s, close_id.clone()))
                 .build(k)
                 .key(format!("session-close-{}", session.id))
-                .w(20.0),
+                .w(18.0),
         )
 }
 fn project_panel(s: &State, k: &Kit) -> El {
@@ -910,9 +910,13 @@ fn settings(s: &State, k: &Kit) -> El {
                             .on_press(toggle_auto_approve).build(k).key("default-approval"),
                     )
                     .child(text(format!("New sessions start in {} mode. {}", if s.auto_approve { "Auto-safe" } else { "Ask" }, if s.auto_approve { "Safe actions run automatically; risky actions still prompt." } else { "Approval-gated actions prompt before running." })).font(k.ty.small).color(soft(k)).w_full().min_w(0.0).wrap()),
-            )
+            ),
+        SettingsTab::Timeouts => timeout_settings(s, k),
+        SettingsTab::Web => web_search_settings(s, k),
+        SettingsTab::Mcp => col().w_full().min_w(0.0).gap(8.0)
             .child(
                 col().w_full().min_w(0.0).gap(4.0)
+                    .padding(8.0).radius(8.0).fill(k.c.layer_01).border(1.0, k.c.border_base)
                     .child(
                         row().w_full().min_w(0.0).gap(8.0).items_center().flex_wrap()
                             .child(text("NEXUS").font(label(k)).color(dim(k)))
@@ -927,11 +931,9 @@ fn settings(s: &State, k: &Kit) -> El {
                             )
                             .child(text(if s.prefer_mcp_tools { "Active MCP equivalents take priority" } else { "Built-in tools take priority" }).font(k.ty.small).color(soft(k)).shrink()),
                     )
-                    .child(text("Nexus mode inherits your current permission mode. When an enabled, active MCP server provides an equivalent tool, Maxx prefers the MCP tool over its built-in version. Disabled/inactive MCP tools are never preferred.").font(k.ty.text_xsmall).color(soft(k)).w_full().min_w(0.0).wrap()),
-            ),
-        SettingsTab::Timeouts => timeout_settings(s, k),
-        SettingsTab::Web => web_search_settings(s, k),
-        SettingsTab::Mcp => mcp_settings(s, k),
+                    .child(text("Nexus mode inherits your current permission mode. When an enabled, active MCP server provides an equivalent tool, Maxx prefers the MCP tool over its built-in version.").font(k.ty.text_xsmall).color(soft(k)).w_full().min_w(0.0).wrap()),
+            )
+            .child(mcp_settings(s, k)),
     };
 
     col()
