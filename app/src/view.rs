@@ -16,14 +16,14 @@ static UI_ICON: Icon = Icon {
 
 use crate::state::{
     answer_approval, cancel_delete_project, clear_diagnostics, close_diff, confirm_delete_project, toggle_diagnostics,
-    copy_process_logs, create_project, cycle_approval_mode, delete_session, diagnostics_text,
+    copy_process_logs, create_project, delete_session, diagnostics_text,
     new_session, refresh_process_logs, refresh_processes, remove_mcp_server, remove_process, request_delete_project,
     toggle_process_expanded, toggle_tool_expanded,
     request_project_export, restart_process, retry_turn, save_api_key, save_maxx_home,
     save_mcp_server, save_timeouts, save_web_search, cycle_web_search_provider, select_project, select_session, send_prompt, set_approval_mode,
     set_model, set_provider, set_ui_scale, start_process, stop_process, toggle_auto_approve,
     toggle_mcp_server, toggle_prefer_mcp_tools, toggle_theme, toggle_ui_panel, tool_label, ApprovalMode, ChatMessage,
-    ProcessInfo, Role, SessionMeta, State, TurnPhase,
+    ProcessInfo, Role, SessionMeta, SettingsTab, State, TurnPhase,
 };
 
 fn scale_text_style(s: TextStyle, scale: f32) -> TextStyle {
@@ -200,8 +200,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 
     let toolbar = Toolbar::new()
         .trailing(
-            row().gap(8.0).items_center()
-                .child(status_pill(s, &k))
+            row().gap(6.0).items_center()
                 .child(ui_control)
                 .child(diff_control)
                 .child(
@@ -289,62 +288,33 @@ fn brand_mark(s: &State, k: &Kit, size: f32) -> El {
 fn brand(s: &State, k: &Kit) -> El {
     row()
         .key("brand")
-        .gap(8.0)
+        .gap(10.0)
         .items_center()
-        .child(brand_mark(s, k, 28.0))
+        .child(brand_mark(s, k, 34.0))
         .child(
-            col().gap(0.0)
-                .child(text("Maxx").font(TextStyle::new(15.0, 700.0).tracking(-0.3)).color(ink(k)))
-                .child(text("AGENTIC STUDIO").font(label(k)).color(dim(k))),
+            col().gap(1.0)
+                .child(text("Maxx").font(TextStyle::new(17.0, 750.0).tracking(-0.4)).color(ink(k)))
+                .child(
+                    row().gap(5.0).items_center()
+                        .child(el().w(14.0).h(2.0).radius(1.0).fill(accent(k)))
+                        .child(text("AGENTIC STUDIO").font(TextStyle::new(9.0, 700.0).tracking(1.4)).color(dim(k))),
+                ),
         )
 }
 
 /// The title bar's leading brand. It follows the sidebar toggle instead of duplicating the logo
 /// in the toolbar: full wordmark while the sidebar is open, icon-only when it is hidden.
 fn titlebar_brand(s: &State, k: &Kit, inset: f32) -> El {
-    let brand = if s.sidebar.is_open() {
-        brand(s, k).key("titlebar-brand").absolute(10.0, 9.0)
+    let brand_el = if s.sidebar.is_open() {
+        brand(s, k).key("titlebar-brand").absolute(10.0, 6.0)
     } else {
         let toggle_left = if inset > 0.0 { inset + 8.0 } else { 12.0 };
-        brand_mark(s, k, 26.0)
+        brand_mark(s, k, 30.0)
             .key("titlebar-mark")
-            .absolute(toggle_left + 28.0, 15.0)
+            .absolute(toggle_left + 28.0, 13.0)
     };
-    brand.window_drag().raise()
+    brand_el.window_drag().raise()
 }
-
-fn status_text(s: &State) -> String {
-    if s.provider.is_empty() {
-        s.status.clone()
-    } else {
-        format!("{} · {} · {}", s.status, s.provider, s.model)
-    }
-}
-
-fn status_pill(s: &State, k: &Kit) -> El {
-    let (tone, bg) = match s.phase {
-        TurnPhase::Failed => (danger(k), k.c.danger.bg),
-        TurnPhase::Idle => (success(k), k.c.success.bg),
-        TurnPhase::Waiting => (accent(k), k.c.info.bg),
-        TurnPhase::Running | TurnPhase::Retrying => (accent(k), k.c.layer_01),
-    };
-    row()
-        .key("status-pill")
-        .max_w(420.0)
-        .padding(5.0)
-        .px(10.0)
-        .gap(8.0)
-        .items_center()
-        .fill(bg)
-        .border(1.0, tone)
-        .radius(8.0)
-        .child(el().size(7.0, 7.0).radius(4.0).fill(tone))
-        .child(
-            text(format!("{} · {}", s.phase.label(), status_text(s)))
-                .font(k.ty.small).color(ink(k)).truncate_middle(),
-        )
-}
-
 /// Combined project header and permission controls to save vertical room.
 fn header(s: &State, k: &Kit) -> El {
     let mode = s.selected_mode();
@@ -379,39 +349,23 @@ fn header(s: &State, k: &Kit) -> El {
     row()
         .key("header")
         .w_full()
-        .h(sc(46.0, k))
-        .px(16.0)
-        .gap(10.0)
+        .h(sc(38.0, k))
+        .px(12.0)
+        .gap(8.0)
         .items_center()
         .fill(k.c.layer_01)
         .border(1.0, k.c.border_base)
         .child(text("PROJECT").font(label(k)).color(dim(k)))
-        .child(text(s.cwd.clone()).font(k.ty.mono).color(ink(k)).max_w(360.0).truncate_middle().shrink())
-        .child(
-            row().key("home-chip").padding(3.0).px(8.0).radius(7.0)
-                .fill(k.c.layer_02)
-                .border(1.0, k.c.border_base)
-                .child(text(format!("MAXX · {}", s.projects.len())).font(k.ty.text_xsmall_medium).color(soft(k))),
-        )
+        .child(text(s.cwd.clone()).font(k.ty.text_xsmall).color(soft(k)).max_w(300.0).truncate_middle().shrink())
         .child(row().grow(1.0))
         .child(text("PERMISSIONS").font(label(k)).color(dim(k)))
         .child(modes)
-        .child(el().w(1.0).h(18.0).fill(k.c.border_base))
+        .child(el().w(1.0).h(16.0).fill(k.c.border_base))
         .child(nexus)
-        .child(
-            text(if waiting > 0 {
-                format!("{waiting} waiting")
-            } else if s.prefer_mcp_tools {
-                format!("{} · Nexus prefers active MCP tools", mode.detail())
-            } else {
-                mode.detail().to_string()
-            })
-                .font(k.ty.small)
-                .color(if waiting > 0 { danger(k) } else { soft(k) })
-                .max_w(280.0)
-                .truncate_middle(),
-        )
-}
+        .child(if waiting > 0 {
+            row().px(8.0).py(2.0).radius(6.0).fill(k.c.danger.bg).border(1.0, danger(k))
+                .child(text(format!("{waiting} waiting")).font(k.ty.text_xsmall_medium).color(danger(k)))
+        } else { el_none() })}
 
 fn sidebar(s: &State, k: &Kit) -> El {
     let mut sessions = col()
@@ -419,7 +373,7 @@ fn sidebar(s: &State, k: &Kit) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .gap(6.0)
+        .gap(3.0)
         .scroll(ScrollSpec::stick_bottom());
 
     for session in &s.sessions {
@@ -468,38 +422,36 @@ fn session_row(session: &SessionMeta, selected: bool, k: &Kit) -> El {
     row()
         .key(format!("session-{}", session.id))
         .w_full()
-        .min_h(52.0)
+        .min_h(22.0)
         .min_w(0.0)
-        .padding(10.0)
-        .gap(9.0)
+        .px(6.0)
+        .py(1.0)
+        .gap(6.0)
         .items_center()
-        .fill(if selected { k.c.layer_03 } else { k.c.layer_02 })
-        .border(1.0, if selected { accent(k) } else { k.c.border_base })
-        .radius(8.0)
+        .fill(if selected { k.c.layer_03 } else { k.alpha(k.c.page, 0.0) })
+        .border(1.0, if selected { k.alpha(accent(k), 0.45) } else { k.alpha(k.c.page, 0.0) })
+        .radius(6.0)
         .on_press(move |s: &mut State| select_session(s, id.clone()))
-        .child(if selected || session.running {
-            el().w(2.0).h(22.0).radius(1.0).fill(if session.running { accent(k) } else { k.c.border_strong })
-        } else {
-            el_none()
-        })
-        .child(el().size(8.0, 8.0).radius(4.0).fill(dot))
+        .child(el().size(6.0, 6.0).radius(3.0).fill(dot))
         .child(
-            col().grow(1.0).min_w(0.0).shrink()
-                .child(text(session.title.clone()).font(k.ty.small_medium).color(ink(k)).truncate_middle()),
+            text(session.title.clone())
+                .font(k.ty.small)
+                .color(if selected { ink(k) } else { soft(k) })
+                .truncate_middle()
+                .grow(1.0)
+                .min_w(0.0),
         )
         .child(
-            Button::new("×")
-                .control_size(ControlSize::Small)
+            Button::new("\u{00D7}")
+                .control_size(ControlSize::Mini)
                 .variant(ButtonVariant::Ghost)
                 .on_press(move |s: &mut State| delete_session(s, close_id.clone()))
                 .build(k)
                 .key(format!("session-close-{}", session.id))
-                .w(24.0),
+                .w(18.0),
         )
 }
-
 fn project_panel(s: &State, k: &Kit) -> El {
-    const SHOWN: usize = 5;
     let body = if let Some(pending) = s.pending_delete.as_ref() {
         let matches = s.delete_confirm_edit.text.trim() == pending.name;
         col()
@@ -563,7 +515,7 @@ fn project_panel(s: &State, k: &Kit) -> El {
             .min_h(0.0)
             .gap(4.0)
             .scroll(ScrollSpec::stick_bottom());
-        for project in s.projects.iter().take(SHOWN) {
+        for project in &s.projects {
             let select_path = project.path.clone();
             let export_path = project.path.clone();
             let export_name = project.name.clone();
@@ -611,11 +563,6 @@ fn project_panel(s: &State, k: &Kit) -> El {
                 col().w_full().gap(4.0)
                     .child(text("No projects yet").font(k.ty.small_medium).color(ink(k)))
                     .child(text("Create your first project below, or open an existing folder in your MAXX home.").font(k.ty.small).color(soft(k)).w_full().wrap()),
-            );
-        } else if s.projects.len() > SHOWN {
-            list = list.child(
-                text(format!("+ {} more in MAXX home", s.projects.len() - SHOWN))
-                    .font(k.ty.small).color(dim(k)).w_full(),
             );
         }
         col()
@@ -828,7 +775,7 @@ fn settings(s: &State, k: &Kit) -> El {
             let provider = p.id.clone();
             let selected = s.provider == p.id;
             let has_key = s.provider_has_key.get(&p.id).copied().unwrap_or(!p.needs_key || (s.provider == p.id && s.has_key));
-            let label = if has_key { format!("{} ✓", p.label) } else { p.label.clone() };
+            let label = if has_key { format!("{} \u{2713}", p.label) } else { p.label.clone() };
             Button::new(label)
                 .control_size(ControlSize::Small)
                 .variant(if selected { ButtonVariant::Contrast } else { ButtonVariant::Outline })
@@ -865,120 +812,169 @@ fn settings(s: &State, k: &Kit) -> El {
     let current_provider = s.providers.iter().find(|p| p.id == s.provider);
     let needs_key = current_provider.map_or(true, |p| p.needs_key);
 
+    let tabs = row().key("settings-tabs").w_full().min_w(0.0).gap(4.0).items_center().flex_wrap()
+        .children(SettingsTab::ALL.into_iter().map(|tab| {
+            let selected = s.settings_tab == tab;
+            Button::new(tab.label())
+                .control_size(ControlSize::Small)
+                .variant(if selected { ButtonVariant::Contrast } else { ButtonVariant::Outline })
+                .on_press(move |s: &mut State| s.settings_tab = tab)
+                .build(k)
+                .key(format!("settings-tab-{:?}", tab))
+        }))
+        .child(row().grow(1.0))
+        .child(Button::new("Close").control_size(ControlSize::Small).variant(ButtonVariant::Ghost)
+            .on_press(|s: &mut State| s.show_settings = false).build(k).key("settings-close").w(52.0));
+
+    let content = match s.settings_tab {
+        SettingsTab::Model => col().w_full().min_w(0.0).gap(8.0)
+            .child(
+                col().w_full().min_w(0.0).gap(6.0)
+                    .child(
+                        row().w_full().min_w(0.0).gap(8.0).items_center()
+                            .child(text("MODEL SETTINGS").font(label(k)).color(dim(k)))
+                            .child(row().grow(1.0))
+                            .child(text("\u{2713} = key stored").font(k.ty.small).color(dim(k)))
+                            .child(
+                                row().padding(3.0).px(7.0).radius(6.0)
+                                    .fill(if key_ready { k.c.success.bg } else { k.c.danger.bg })
+                                    .border(1.0, if key_ready { success(k) } else { danger(k) })
+                                    .child(text(if key_ready { "KEY READY" } else { "KEY NEEDED" }).font(label(k)).color(if key_ready { success(k) } else { danger(k) })),
+                            ),
+                    )
+                    .child(
+                        row().w_full().min_w(0.0).gap(8.0).items_start()
+                            .child(text("Provider").font(k.ty.small_medium).color(soft(k)).w(64.0))
+                            .child(provider_buttons.grow(1.0).min_w(0.0).shrink()),
+                    )
+                    .child(
+                        row().w_full().min_w(0.0).gap(8.0).items_start()
+                            .child(text("Model").font(k.ty.small_medium).color(soft(k)).w(64.0))
+                            .child(model_buttons.grow(1.0).min_w(0.0).shrink()),
+                    )
+                    .child({
+                        let provider_label = current_provider.map(|p| p.label.as_str()).unwrap_or(&s.provider);
+                        let key_status = if !needs_key {
+                            format!("{provider_label} does not require an API key")
+                        } else if s.key_saving {
+                            format!("Saving key for {provider_label}...")
+                        } else if s.has_key {
+                            format!("Key stored for {provider_label} - paste a new key to replace")
+                        } else {
+                            format!("No key stored for {provider_label}")
+                        };
+                        let key_color = if !needs_key || s.has_key { success(k) } else { danger(k) };
+                        let save_label = if s.key_saving { "Saving..." } else { "Save key" };
+                        col().w_full().min_w(0.0).gap(4.0)
+                            .child(
+                                row().w_full().min_w(0.0).gap(6.0).items_center()
+                                    .child(
+                                        TextArea::new(&s.api_key_edit)
+                                            .label("API key")
+                                            .placeholder(if !needs_key { "No API key required for this provider" } else if s.has_key { "Stored - paste to replace" } else { "Paste API key" })
+                                            .secure().plain().width(None).rows(1)
+                                            .on_edit(|s: &mut State| &mut s.api_key_edit)
+                                            .build(k)
+                                            .key("api-key")
+                                            .grow(1.0).min_w(0.0).shrink(),
+                                    )
+                                    .child(Button::new(save_label).control_size(ControlSize::Small).on_press(save_api_key).build(k).key("save-key").w(72.0)),
+                            )
+                            .child(text(key_status).font(k.ty.small).color(if s.key_saving { soft(k) } else { key_color }).w_full().wrap())
+                    }),
+            )
+            .child(
+                row().w_full().min_w(0.0).gap(6.0).items_center()
+                    .child(text("MAXX HOME").font(label(k)).color(dim(k)))
+                    .child(
+                        TextArea::new(&s.maxx_home_edit)
+                            .label("Projects folder")
+                            .placeholder(&s.maxx_home)
+                            .plain().width(None).rows(1)
+                            .on_edit(|s: &mut State| &mut s.maxx_home_edit)
+                            .build(k)
+                            .key("maxx-home")
+                            .grow(1.0).min_w(0.0).shrink(),
+                    )
+                    .child(Button::new("Set folder").control_size(ControlSize::Small).on_press(save_maxx_home).build(k).key("set-home").w(78.0)),
+            )
+            .child(ui_scale_settings(s, k)),
+        SettingsTab::Behavior => col().w_full().min_w(0.0).gap(10.0)
+            .child(
+                col().w_full().min_w(0.0).gap(6.0)
+                    .child(
+                        row().w_full().min_w(0.0).gap(8.0).items_center().flex_wrap()
+                            .child(text("SESSION MODE").font(label(k)).color(dim(k)))
+                            .children([ApprovalMode::Ask, ApprovalMode::Auto, ApprovalMode::Locked, ApprovalMode::Full].into_iter().map(|m| {
+                                let selected = s.selected_mode() == m;
+                                let is_full = m == ApprovalMode::Full;
+                                Button::new(m.label())
+                                    .control_size(ControlSize::Small)
+                                    .variant(if selected { if is_full { ButtonVariant::Danger } else { ButtonVariant::Contrast } } else { ButtonVariant::Outline })
+                                    .on_press(move |s: &mut State| set_approval_mode(s, m))
+                                    .build(k)
+                                    .key(format!("behavior-mode-{}", m.wire()))
+                                    .w(if is_full { 76.0 } else { 78.0 })
+                            }))
+                            .child(text(s.selected_mode().detail()).font(k.ty.small).color(soft(k)).w_full().min_w(0.0).wrap()),
+                    )
+                    .child(if s.confirm_full_mode {
+                        row().w_full().min_w(0.0).gap(8.0).items_center().padding(8.0).radius(8.0)
+                            .fill(k.c.danger.bg).border(1.0, danger(k))
+                            .child(text("Unsafe: Allow all runs every action, including destructive shell/file commands and public binds, with no approval prompts. Click Allow all again to confirm.").font(k.ty.small).color(danger(k)).grow(1.0).min_w(0.0).wrap())
+                    } else if s.selected_mode() == ApprovalMode::Full {
+                        row().w_full().min_w(0.0).gap(8.0).items_center().padding(8.0).radius(8.0)
+                            .fill(k.c.danger.bg).border(1.0, danger(k))
+                            .child(text("Allow all is active. No approval prompts will be shown.").font(k.ty.small).color(danger(k)).grow(1.0).min_w(0.0).wrap())
+                    } else { el_none() })
+            )
+            .child(
+                row().w_full().min_w(0.0).gap(8.0).items_center().flex_wrap()
+                    .child(text("DEFAULT").font(label(k)).color(dim(k)))
+                    .child(
+                        Button::new(if s.auto_approve { "New sessions: Auto-safe" } else { "New sessions: Ask" })
+                            .control_size(ControlSize::Small).variant(ButtonVariant::Outline)
+                            .on_press(toggle_auto_approve).build(k).key("default-approval"),
+                    )
+                    .child(text(if s.auto_approve { "New sessions start in Auto-safe. Risky actions still prompt." } else { "New sessions start in Ask. Approval-gated actions prompt." }).font(k.ty.small).color(soft(k)).w_full().min_w(0.0).wrap()),
+            ),
+        SettingsTab::Timeouts => timeout_settings(s, k),
+        SettingsTab::Web => web_search_settings(s, k),
+        SettingsTab::Mcp => col().w_full().min_w(0.0).gap(8.0)
+            .child(
+                col().w_full().min_w(0.0).gap(4.0)
+                    .padding(8.0).radius(8.0).fill(k.c.layer_01).border(1.0, k.c.border_base)
+                    .child(
+                        row().w_full().min_w(0.0).gap(8.0).items_center().flex_wrap()
+                            .child(text("NEXUS").font(label(k)).color(dim(k)))
+                            .child(
+                                Button::new(if s.prefer_mcp_tools { "Nexus ON" } else { "Nexus OFF" })
+                                    .control_size(ControlSize::Small)
+                                    .variant(if s.prefer_mcp_tools { ButtonVariant::Contrast } else { ButtonVariant::Outline })
+                                    .on_press(toggle_prefer_mcp_tools)
+                                    .build(k)
+                                    .key("nexus-settings")
+                                    .w(92.0),
+                            )
+                            .child(text(if s.prefer_mcp_tools { "Active MCP equivalents take priority" } else { "Built-in tools take priority" }).font(k.ty.small).color(soft(k)).shrink()),
+                    )
+                    .child(text("Nexus mode inherits your current permission mode. When an enabled, active MCP server provides an equivalent tool, Maxx prefers the MCP tool over its built-in version.").font(k.ty.text_xsmall).color(soft(k)).w_full().min_w(0.0).wrap()),
+            )
+            .child(mcp_settings(s, k)),
+    };
+
     col()
         .key("controls")
         .w_full()
         .min_w(0.0)
-        .max_h(520.0)
-        .scroll(ScrollSpec::default())
+        .max_h(420.0)
         .padding(10.0)
-        .gap(8.0)
+        .gap(10.0)
         .radius(10.0)
         .fill(k.c.layer_02)
         .border(1.0, k.c.border_base)
-        .child(
-            col().w_full().min_w(0.0).gap(6.0)
-                .child(
-                    row().w_full().min_w(0.0).gap(8.0).items_center()
-                        .child(text("MODEL SETTINGS").font(label(k)).color(dim(k)))
-                        .child(row().grow(1.0))
-                        .child(text("✓ = key stored").font(k.ty.small).color(dim(k)))
-                        .child(
-                            row().padding(3.0).px(7.0).radius(6.0)
-                                .fill(if key_ready { k.c.success.bg } else { k.c.danger.bg })
-                                .border(1.0, if key_ready { success(k) } else { danger(k) })
-                                .child(text(if key_ready { "KEY READY" } else { "KEY NEEDED" }).font(label(k)).color(if key_ready { success(k) } else { danger(k) })),
-                        ),
-                )
-                .child(
-                    row().w_full().min_w(0.0).gap(8.0).items_start()
-                        .child(text("Provider").font(k.ty.small_medium).color(soft(k)).w(64.0))
-                        .child(provider_buttons.grow(1.0).min_w(0.0).shrink()),
-                )
-                .child(
-                    row().w_full().min_w(0.0).gap(8.0).items_start()
-                        .child(text("Model").font(k.ty.small_medium).color(soft(k)).w(64.0))
-                        .child(model_buttons.grow(1.0).min_w(0.0).shrink()),
-                )
-                .child({
-                    let provider_label = current_provider.map(|p| p.label.as_str()).unwrap_or(&s.provider);
-                    let key_status = if !needs_key {
-                        format!("{provider_label} does not require an API key")
-                    } else if s.key_saving {
-                        format!("Saving key for {provider_label}…")
-                    } else if s.has_key {
-                        format!("Key stored for {provider_label} · paste a new key to replace")
-                    } else {
-                        format!("No key stored for {provider_label}")
-                    };
-                    let key_color = if !needs_key || s.has_key { success(k) } else { danger(k) };
-                    let save_label = if s.key_saving { "Saving…" } else { "Save key" };
-                    col().w_full().min_w(0.0).gap(4.0)
-                        .child(
-                            row().w_full().min_w(0.0).gap(6.0).items_center()
-                                .child(
-                                    TextArea::new(&s.api_key_edit)
-                                        .label("API key")
-                                        .placeholder(if !needs_key { "No API key required for this provider" } else if s.has_key { "Stored · paste to replace" } else { "Paste API key" })
-                                        .secure().plain().width(None).rows(1)
-                                        .on_edit(|s: &mut State| &mut s.api_key_edit)
-                                        .build(k)
-                                        .key("api-key")
-                                        .grow(1.0).min_w(0.0).shrink(),
-                                )
-                                .child(Button::new(save_label).control_size(ControlSize::Small).on_press(save_api_key).build(k).key("save-key").w(72.0)),
-                        )
-                        .child(text(key_status).font(k.ty.small).color(if s.key_saving { soft(k) } else { key_color }).w_full().wrap())
-                }),
-        )
-        .child(
-            row().w_full().min_w(0.0).gap(6.0).items_center()
-                .child(text("MAXX HOME").font(label(k)).color(dim(k)))
-                .child(
-                    TextArea::new(&s.maxx_home_edit)
-                        .label("Projects folder")
-                        .placeholder(&s.maxx_home)
-                        .plain().width(None).rows(1)
-                        .on_edit(|s: &mut State| &mut s.maxx_home_edit)
-                        .build(k)
-                        .key("maxx-home")
-                        .grow(1.0).min_w(0.0).shrink(),
-                )
-                .child(Button::new("Set folder").control_size(ControlSize::Small).on_press(save_maxx_home).build(k).key("set-home").w(78.0)),
-        )
-        .child(ui_scale_settings(s, k))
-        .child(timeout_settings(s, k))
-        .child(web_search_settings(s, k))
-        .child(mcp_settings(s, k))
-        .child(
-            row().w_full().min_w(0.0).gap(8.0).items_center().flex_wrap()
-                .child(text("DEFAULT").font(label(k)).color(dim(k)))
-                .child(cycle_approval_mode_button(s, k))
-                .child(
-                    Button::new(if s.auto_approve { "Default: Auto-safe" } else { "Default: Ask" })
-                        .control_size(ControlSize::Small).variant(ButtonVariant::Outline)
-                        .on_press(toggle_auto_approve).build(k).key("default-approval"),
-                )
-                .child(text(format!("New sessions start in {} mode. {}", if s.auto_approve { "Auto-safe" } else { "Ask" }, if s.auto_approve { "Safe actions run automatically; risky actions still prompt." } else { "Approval-gated actions prompt before running." })).font(k.ty.small).color(soft(k)).w_full().min_w(0.0).wrap()),
-        )
-        .child(
-            col().w_full().min_w(0.0).gap(4.0)
-                .child(
-                    row().w_full().min_w(0.0).gap(8.0).items_center().flex_wrap()
-                        .child(text("NEXUS").font(label(k)).color(dim(k)))
-                        .child(
-                            Button::new(if s.prefer_mcp_tools { "Nexus · ON" } else { "Nexus · OFF" })
-                                .control_size(ControlSize::Small)
-                                .variant(if s.prefer_mcp_tools { ButtonVariant::Contrast } else { ButtonVariant::Outline })
-                                .on_press(toggle_prefer_mcp_tools)
-                                .build(k)
-                                .key("nexus-settings")
-                                .w(92.0),
-                        )
-                        .child(text(if s.prefer_mcp_tools { "Active MCP equivalents take priority" } else { "Built-in tools take priority" }).font(k.ty.small).color(soft(k)).shrink()),
-                )
-                .child(text("Nexus mode inherits your current permission mode. When an enabled, active MCP server provides an equivalent tool, Maxx prefers the MCP tool over its built-in version. Disabled/inactive MCP tools are never preferred.").font(k.ty.text_xsmall).color(soft(k)).w_full().min_w(0.0).wrap()),
-        )
+        .child(tabs)
+        .child(col().w_full().min_w(0.0).max_h(340.0).scroll(ScrollSpec::default()).child(content))
 }
 
 fn edit_llm_idle(s: &mut State) -> &mut TextEdit { &mut s.llm_idle_edit }
@@ -1185,16 +1181,6 @@ fn mcp_settings(s: &State, k: &Kit) -> El {
         )
 }
 
-fn cycle_approval_mode_button(s: &State, k: &Kit) -> El {
-    Button::new(format!("Mode · {}", s.selected_mode().label()))
-        .control_size(ControlSize::Small)
-        .variant(ButtonVariant::Outline)
-        .on_press(cycle_approval_mode)
-        .build(k)
-        .key("approval-mode-cycle")
-        .w(108.0)
-}
-
 fn transcript(s: &State, k: &Kit) -> El {
     let mut inner = col()
         .key("transcript-inner")
@@ -1398,7 +1384,9 @@ fn message_view(s: &State, message: &ChatMessage, index: usize, prev: Option<Rol
         }
         Role::Tool => {
             let failed = message.error.is_some();
-            let tone = if failed { danger(k) } else { success(k) };
+            let running = message.running && !failed;
+            let tone = if failed { danger(k) } else if running { accent(k) } else { success(k) };
+            let status = if failed { "FAILED" } else if running { "WORKING" } else { "OK" };
             let toggle_id = message.id.clone();
             let chevron = if expanded { "▾" } else { "▸" };
             let detail_hint = if expanded { "Hide details" } else { "Show details" };
@@ -1424,7 +1412,7 @@ fn message_view(s: &State, message: &ChatMessage, index: usize, prev: Option<Rol
                         .child(text(tool_label(&message.name)).font(k.ty.small_medium).color(ink(k)).truncate_middle().shrink())
                         .child(row().grow(1.0))
                         .child(text(detail_hint).font(label(k)).color(dim(k)))
-                        .child(text(if failed { "FAILED" } else { "OK" }).font(label(k)).color(tone)),
+                        .child(text(status).font(label(k)).color(tone)),
                 )
                 .child(
                     text(tool_args_label(&message.name, &message.args))
@@ -1436,6 +1424,12 @@ fn message_view(s: &State, message: &ChatMessage, index: usize, prev: Option<Rol
                 card = card.child(
                     text(error.clone()).font(k.ty.small).color(tone)
                         .wrap().max_lines(if expanded { 20 } else { 3 }).min_w(0.0).shrink().selectable(true),
+                );
+            } else if running {
+                card = card.child(
+                    text("Working - waiting for the tool to finish...")
+                        .font(k.ty.small).color(tone)
+                        .wrap().max_lines(2).min_w(0.0).shrink(),
                 );
             } else {
                 card = card.child(

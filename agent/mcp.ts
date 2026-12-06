@@ -21,6 +21,20 @@ interface Pending {
 
 const safeName = (value: string): string => value.replace(/[^A-Za-z0-9_]/g, '_').replace(/^_+|_+$/g, '') || 'tool';
 
+/**
+ * The agent injects `sessionId` into every tool call for approval tracking.
+ * MCP servers validate their arguments strictly, so never forward harness-only
+ * keys unless the server explicitly declares them in its input schema.
+ */
+export function forwardToolArgs(args: Record<string, unknown>, declared?: Set<string>): Record<string, unknown> {
+  const forwarded: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(args)) {
+    if (key === 'sessionId' && !declared?.has(key)) continue;
+    forwarded[key] = value;
+  }
+  return forwarded;
+}
+
 function mcpToolName(serverId: string, tool: string): string {
   const full = `mcp_${safeName(serverId)}_${safeName(tool)}`;
   return full.length <= 120 ? full : `${full.slice(0, 110)}_${full.slice(-9)}`;
@@ -178,12 +192,28 @@ export class McpManager {
   private readonly connections = new Map<string, McpConnection>();
   private readonly registered = new Map<string, string[]>();
   private signature = '';
+  private readonly statuses = new Map<string, { ok: boolean; toolCount: number; error?: string; enabled: boolean }>();
 
   constructor(
     private readonly registry: ToolRegistry,
     private readonly deps: ToolDeps,
     private readonly notify: (method: string, params: Record<string, unknown>) => void,
   ) {}
+
+  listStatuses(config: AgentConfig): Array<{ serverId: string; ok: boolean; toolCount: number; error?: string; enabled: boolean }> {
+    return config.mcpServers.map(server => {
+      const live = this.statuses.get(server.id);
+      if (!server.enabled) return { serverId: server.id, ok: false, toolCount: 0, enabled: false };
+      if (live) return { serverId: server.id, ...live, enabled: server.enabled };
+      return { serverId: server.id, ok: false, toolCount: 0, enabled: server.enabled, error: 'Not connected yet.' };
+    });
+  }
+
+  emitStatuses(config: AgentConfig): void {
+    for (const status of this.listStatuses(config)) {
+      this.notify('mcp.status', { serverId: status.serverId, ok: status.ok, toolCount: status.toolCount, error: status.error, enabled: status.enabled });
+    }
+  }
 
   private unregisterServer(serverId: string): void {
     for (const name of this.registered.get(serverId) ?? []) this.registry.unregister(name);
@@ -194,7 +224,10 @@ export class McpManager {
 
   async refresh(config: AgentConfig): Promise<void> {
     const signature = JSON.stringify({ servers: config.mcpServers, timeout: config.timeouts.mcpMs });
-    if (signature === this.signature) return;
+    if (signature === this.signature) {
+      this.emitStatuses(config);
+      return;
+    }
     this.signature = signature;
     for (const serverId of [...this.registered.keys(), ...this.connections.keys()]) {
       if (!config.mcpServers.some(server => server.id === serverId && server.enabled)) this.unregisterServer(serverId);
@@ -202,6 +235,8 @@ export class McpManager {
     for (const server of config.mcpServers) {
       if (!server.enabled) {
         this.unregisterServer(server.id);
+        this.statuses.set(server.id, { ok: false, toolCount: 0, enabled: false });
+        this.notify('mcp.status', { serverId: server.id, ok: false, toolCount: 0, enabled: false });
         continue;
       }
       this.unregisterServer(server.id);
@@ -216,33 +251,39 @@ export class McpManager {
           const name = mcpToolName(server.id, tool.name);
           const sideEffect = /^(?:get|list|read|search|describe|inspect|query|fetch)/i.test(tool.name) ? 'read' : 'write';
           names.push(name);
+          const schema = tool.inputSchema && typeof tool.inputSchema === 'object'
+            ? tool.inputSchema
+            : { type: 'object', properties: {} };
+          const declared = new Set<string>(Object.keys(schema.properties ?? {}));
           this.registry.register(new ToolSpec({
             name,
             description: `[${server.id}] ${tool.description || tool.name}`,
-            parameters: tool.inputSchema && typeof tool.inputSchema === 'object'
-              ? tool.inputSchema
-              : { type: 'object', properties: {} },
+            parameters: schema,
             capabilities: sideEffect === 'read' ? ['read'] : ['write'],
             permissions: ['internal'],
             sideEffect,
             timeoutMs: config.timeouts.mcpMs,
             metadata: { mcpServer: server.id, mcpTool: tool.name, permissions: server.permissions },
-            execute: async (args: Record<string, unknown>, ctx: any) => this.call(server.id, tool.name, name, args, sideEffect, ctx?.signal),
+            execute: async (args: Record<string, unknown>, ctx: any) => this.call(server.id, tool.name, name, args, sideEffect, ctx?.signal, declared),
           }));
         }
         this.registered.set(server.id, names);
-        this.notify('mcp.status', { serverId: server.id, ok: true, toolCount: names.length });
+        this.statuses.set(server.id, { ok: true, toolCount: names.length, enabled: true });
+        this.notify('mcp.status', { serverId: server.id, ok: true, toolCount: names.length, enabled: true });
       } catch (error) {
         this.unregisterServer(server.id);
         const raw = error instanceof Error ? error.message : String(error);
         const hint = /ENOENT|Executable not found|not found in \$PATH/i.test(raw)
           ? `Command "${server.command}" not found. Install it or update the MCP server command in Controls.`
           : '';
+        const message = hint ? `${hint} (${raw})` : raw;
+        this.statuses.set(server.id, { ok: false, toolCount: 0, error: message, enabled: true });
         this.notify('mcp.status', {
           serverId: server.id,
           ok: false,
           toolCount: 0,
-          error: hint ? `${hint} (${raw})` : raw,
+          error: message,
+          enabled: true,
         });
       }
     }
@@ -255,6 +296,7 @@ export class McpManager {
     args: Record<string, unknown>,
     sideEffect: 'read' | 'write',
     signal?: AbortSignal,
+    declared?: Set<string>,
   ): Promise<any> {
     const connection = this.connections.get(serverId);
     if (!connection) throw new Error(`MCP server ${serverId} is not connected.`);
@@ -271,6 +313,7 @@ export class McpManager {
       ...this.deps,
       approve: async (toolName, approvalArgs, reason, preview, options) => {
         const policy = this.deps.policy(String(approvalArgs.sessionId ?? ''));
+        if (policy.mode === 'full') return;
         const force = dangerous || policy.mode === 'locked';
         if (!force && (policy.mode === 'auto' || policy.allowed.has(`${toolName}:${serverId}:${tool}`))) return;
         const response = await this.deps.requestApproval({
@@ -293,7 +336,7 @@ export class McpManager {
       `${tool}\n${JSON.stringify(args).slice(0, 400)}`,
       { dangerous, key: `${serverId}:${tool}` },
     );
-    return connection.callTool(tool, args);
+    return connection.callTool(tool, forwardToolArgs(args, declared));
   }
 
   closeAll(): void {

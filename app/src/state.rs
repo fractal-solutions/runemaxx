@@ -23,6 +23,7 @@ pub enum ApprovalMode {
     Ask,
     Auto,
     Locked,
+    Full,
 }
 
 /// Explicit turn phase. `busy` alone could not tell a retry from a fresh run or a stop.
@@ -54,6 +55,7 @@ impl ApprovalMode {
             ApprovalMode::Ask => "Ask",
             ApprovalMode::Auto => "Auto-safe",
             ApprovalMode::Locked => "Review all",
+            ApprovalMode::Full => "Allow all",
         }
     }
 
@@ -62,6 +64,7 @@ impl ApprovalMode {
             ApprovalMode::Ask => "Prompt before approval-gated actions",
             ApprovalMode::Auto => "Run safe actions automatically; risky actions still prompt",
             ApprovalMode::Locked => "Prompt before every action, including safe ones",
+            ApprovalMode::Full => "Runs everything with no approval prompts. Unsafe.",
         }
     }
 
@@ -71,6 +74,7 @@ impl ApprovalMode {
             ApprovalMode::Ask => "ask",
             ApprovalMode::Auto => "auto",
             ApprovalMode::Locked => "locked",
+            ApprovalMode::Full => "full",
         }
     }
 
@@ -78,7 +82,8 @@ impl ApprovalMode {
         match self {
             ApprovalMode::Ask => ApprovalMode::Auto,
             ApprovalMode::Auto => ApprovalMode::Locked,
-            ApprovalMode::Locked => ApprovalMode::Ask,
+            ApprovalMode::Locked => ApprovalMode::Full,
+            ApprovalMode::Full => ApprovalMode::Ask,
         }
     }
 }
@@ -89,6 +94,8 @@ pub struct ChatMessage {
     pub role: Role,
     pub text: String,
     pub streaming: bool,
+    /// Tool row is still executing; used to show a working state before the result arrives.
+    pub running: bool,
     pub name: String,
     pub args: Value,
     pub result: Option<Value>,
@@ -105,6 +112,7 @@ impl ChatMessage {
             role,
             text: String::new(),
             streaming: false,
+            running: false,
             name: String::new(),
             args: Value::Null,
             result: None,
@@ -311,6 +319,28 @@ pub struct Approval {
     pub dangerous: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsTab {
+    Model,
+    Behavior,
+    Timeouts,
+    Web,
+    Mcp,
+}
+
+impl SettingsTab {
+    pub const ALL: [SettingsTab; 5] = [SettingsTab::Model, SettingsTab::Behavior, SettingsTab::Timeouts, SettingsTab::Web, SettingsTab::Mcp];
+    pub fn label(self) -> &'static str {
+        match self {
+            SettingsTab::Model => "Model",
+            SettingsTab::Behavior => "Behavior",
+            SettingsTab::Timeouts => "Timeouts",
+            SettingsTab::Web => "Web search",
+            SettingsTab::Mcp => "MCP",
+        }
+    }
+}
+
 pub struct State {
     pub cwd: String,
     pub maxx_home: String,
@@ -368,6 +398,8 @@ pub struct State {
     pub mcp_env_refs_edit: TextEdit,
     pub diff: Option<AppDiff>,
     pub show_settings: bool,
+    pub settings_tab: SettingsTab,
+    pub confirm_full_mode: bool,
     pub show_processes: bool,
     pub show_ui_panel: bool,
     pub timeouts: TimeoutSettings,
@@ -461,6 +493,8 @@ impl Default for State {
             mcp_env_refs_edit: TextEdit::new(""),
             diff: None,
             show_settings: false,
+            settings_tab: SettingsTab::Model,
+            confirm_full_mode: false,
             show_processes: false,
             show_ui_panel: false,
             timeouts: TimeoutSettings::default(),
@@ -709,6 +743,7 @@ fn message_from_value(value: &Value) -> Option<ChatMessage> {
     let mut message = ChatMessage::new(id, role);
     message.text = text(value, "text");
     message.streaming = bool_value(value, "streaming");
+    message.running = bool_value(value, "running");
     message.name = text(value, "name");
     message.args = value.get("args").cloned().unwrap_or(Value::Null);
     message.result = value.get("result").cloned();
@@ -804,6 +839,7 @@ pub fn apply_event(state: &mut State, method: &str, params: &Value) {
             let mut message = ChatMessage::new(text(params, "id"), Role::Tool);
             message.name = text(params, "name");
             message.args = params.get("args").cloned().unwrap_or(Value::Null);
+            message.running = true;
             state.messages.push(message);
         }
         "tool.end" if relevant_event(state, params) => {
@@ -817,6 +853,7 @@ pub fn apply_event(state: &mut State, method: &str, params: &Value) {
                 message.result = params.get("result").cloned();
                 message.error = params.get("error").and_then(Value::as_str).map(str::to_owned);
                 message.diff = diff.clone();
+                message.running = false;
             }
             if let Some(error) = params.get("error").and_then(Value::as_str) {
                 push_diagnostic(state, format!("{}: {}", tool_label(&text(params, "name")), error));
@@ -839,6 +876,10 @@ pub fn apply_event(state: &mut State, method: &str, params: &Value) {
             }
         }
         "turn.end" if relevant_event(state, params) => {
+            // A finished turn cannot still have a running tool; clear stale spinners.
+            for message in state.messages.iter_mut().filter(|m| m.role == Role::Tool) {
+                message.running = false;
+            }
             let session_id = text(params, "sessionId");
             let ok = bool_value(params, "ok");
             let kind = text(params, "kind");
@@ -910,13 +951,17 @@ pub fn apply_event(state: &mut State, method: &str, params: &Value) {
             let ok = bool_value(params, "ok");
             let count = params.get("toolCount").and_then(Value::as_u64).unwrap_or(0);
             let error = text(params, "error");
+            let enabled = params.get("enabled").and_then(Value::as_bool);
             if let Some(info) = state.mcp_servers.iter_mut().find(|s| s.id.eq_ignore_ascii_case(&server)) {
+                if let Some(v) = enabled { info.enabled = v; }
                 info.loading = false;
                 info.tool_count = count;
                 info.error = error.clone();
-                info.status = if ok { "connected".into() } else { "error".into() };
+                info.status = if !info.enabled { "disabled".into() } else if ok { "connected".into() } else { "error".into() };
             }
-            if ok {
+            if enabled == Some(false) {
+                // disabled: no noisy status line
+            } else if ok {
                 state.status = format!("MCP {server} connected · {count} tools loaded");
             } else {
                 push_diagnostic(state, format!("MCP {server} failed: {error}"));
@@ -1077,6 +1122,9 @@ pub fn apply_response(
             if let Some(providers) = result.get("providers").and_then(Value::as_array) {
                 state.providers = providers.iter().filter_map(|p| serde_json::from_value(p.clone()).ok()).collect();
             }
+            if let Some(config) = result.get("config") {
+                apply_config(state, config);
+            }
             apply_workspace(state, result);
             state.show_splash = false;
             let mock = result.get("config").and_then(|c| c.get("mock")).and_then(Value::as_bool)
@@ -1087,6 +1135,24 @@ pub fn apply_response(
             } else {
                 "Ready · runemaxx agent connected".into()
             };
+        }
+        "mcp.list" => {
+            if let Some(servers) = result.get("servers").and_then(Value::as_array) {
+                for server in servers {
+                    let server_id = server.get("serverId").and_then(Value::as_str).unwrap_or_default().to_string();
+                    let ok = server.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                    let tool_count = server.get("toolCount").and_then(Value::as_u64).unwrap_or(0);
+                    let error = server.get("error").and_then(Value::as_str).unwrap_or_default().to_string();
+                    let enabled = server.get("enabled").and_then(Value::as_bool);
+                    if let Some(info) = state.mcp_servers.iter_mut().find(|s| s.id.eq_ignore_ascii_case(&server_id)) {
+                        if let Some(enabled) = enabled { info.enabled = enabled; }
+                        info.loading = false;
+                        info.tool_count = tool_count;
+                        info.error = error;
+                        info.status = if !info.enabled { "disabled".into() } else if ok { "connected".into() } else { "error".into() };
+                    }
+                }
+            }
         }
         "config.set" => {
             let config = result.get("config").unwrap_or(result);
@@ -1364,8 +1430,18 @@ pub fn answer_approval(state: &mut State, index: usize, approved: bool, always: 
 }
 
 pub fn set_approval_mode(state: &mut State, mode: ApprovalMode) {
+    if mode == ApprovalMode::Full && !state.confirm_full_mode {
+        state.confirm_full_mode = true;
+        state.status = "Allow all is unsafe: runs every action, including destructive commands, with no approval. Click Allow all again to confirm.".into();
+        push_diagnostic(state, "Approval mode warning: Allow all disables approval prompts for all actions, including destructive commands.");
+        return;
+    }
+    if mode != ApprovalMode::Full {
+        state.confirm_full_mode = false;
+    }
     let session_id = state.selected.clone();
     if session_id.is_empty() {
+        state.confirm_full_mode = false;
         return;
     }
     if let Some(session) = state.sessions.iter_mut().find(|s| s.id == session_id) {
@@ -1374,14 +1450,9 @@ pub fn set_approval_mode(state: &mut State, mode: ApprovalMode) {
     if let Some(bridge) = bridge(state) {
         bridge.request("session.setApproval", json!({ "sessionId": session_id, "mode": mode.wire() }));
     }
-    state.status = format!("Approval · {} — {}", mode.label(), mode.detail());
+    state.confirm_full_mode = false;
+    state.status = format!("Approval: {} - {}", mode.label(), mode.detail());
 }
-
-pub fn cycle_approval_mode(state: &mut State) {
-    let next = state.selected_mode().next();
-    set_approval_mode(state, next);
-}
-
 pub fn set_provider(state: &mut State, provider: String) {
     let model = state.providers.iter().find(|p| p.id == provider)
         .map(|p| p.default_model.clone())
@@ -1881,7 +1952,7 @@ pub fn seed_chat(state: &mut State) {
     state.messages = vec![
         ChatMessage { id: "u1".into(), role: Role::User, text: "Add jitter to the retry backoff in src/net/backoff.rs".into(), ..ChatMessage::new("u1".into(), Role::User) },
         ChatMessage { id: "a1".into(), role: Role::Assistant, text: "I’ll read the current backoff implementation first, then patch the delay calculation.\n\nThe change adds a small random component so clients that failed together do not retry in lockstep.".into(), ..ChatMessage::new("a1".into(), Role::Assistant) },
-        ChatMessage { id: "t1".into(), role: Role::Tool, text: String::new(), streaming: false, name: "repo_read_file".into(), args: json!({"path":"src/net/backoff.rs"}), result: Some(json!({"bytes":412})), diff: None, error: None, ui: None },
+        ChatMessage { id: "t1".into(), role: Role::Tool, text: String::new(), streaming: false, running: false, name: "repo_read_file".into(), args: json!({"path":"src/net/backoff.rs"}), result: Some(json!({"bytes":412})), diff: None, error: None, ui: None },
     ];
     state.draft = TextEdit::new("Looks good, run the tests");
 }

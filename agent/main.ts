@@ -152,7 +152,7 @@ async function loadSessionsFromDisk(): Promise<void> {
           llmMessages: Array.isArray(data.llmMessages) ? data.llmMessages : [],
           display,
           running: false,
-          approvalMode: ['ask', 'auto', 'locked'].includes(data.approvalMode) ? data.approvalMode : 'ask',
+          approvalMode: ['ask', 'auto', 'locked', 'full'].includes(data.approvalMode) ? data.approvalMode : 'ask',
           allowed: new Set(Array.isArray(data.allowed) ? data.allowed.filter((x: unknown) => typeof x === 'string') : []),
           titleToken: Number(data.titleToken) || 0,
           titlePending: Boolean(data.titlePending),
@@ -338,6 +338,7 @@ function record(session: Session, method: string, params: any): void {
       text: '',
       name: String(params.name),
       args: params.args ?? {},
+      running: true,
     });
   } else if (method === 'tool.end') {
     const message = session.display.find(m => m.id === params.id && m.role === 'tool');
@@ -345,6 +346,7 @@ function record(session: Session, method: string, params: any): void {
       message.result = params.result ?? null;
       message.diff = params.diff ?? null;
       message.error = params.error ? String(params.error) : undefined;
+      message.running = false;
     }
   } else if (method === 'ui.message') {
     recordUiMessage(session, params);
@@ -503,6 +505,10 @@ async function startTurn(session: Session, text: string, replay: boolean, modelC
         text: `${kind === 'cancelled' ? 'Stopped' : 'Error'}: ${message}`,
       });
     } finally {
+      // Any tool still marked in-flight when the turn stops is no longer running.
+      for (const item of session.display) {
+        if (item.role === 'tool') item.running = false;
+      }
       session.running = false;
       session.controller = undefined;
       channel.event('session.updated', sessionMeta(session));
@@ -538,7 +544,7 @@ channel
       models: p.models,
       needsKey: p.needsKey,
     })),
-    approvalModes: ['ask', 'auto', 'locked'],
+    approvalModes: ['ask', 'auto', 'locked', 'full'],
     config: publicConfig(config),
     ...(await workspacePayload()),
     tools: registry.definitions().map(tool => ({
@@ -548,6 +554,10 @@ channel
       parameters: tool.parameters,
     })),
   }))
+  .on('mcp.list', async () => {
+    mcp.emitStatuses(config);
+    return { servers: mcp.listStatuses(config) };
+  })
   .on('config.set', async params => {
     const next = { ...config };
     const providerChanged = typeof params.provider === 'string' && params.provider !== config.provider;
@@ -716,7 +726,7 @@ channel
     const session = getSession(String(params.sessionId ?? ''));
     // Accept display-cased values from older UI builds too ("Auto", "Locked").
     const mode = String(params.mode ?? '').trim().toLowerCase();
-    if (!['ask', 'auto', 'locked'].includes(mode)) throw new Error(`Unknown approval mode: ${mode}`);
+    if (!['ask', 'auto', 'locked', 'full'].includes(mode)) throw new Error(`Unknown approval mode: ${mode}`);
     session.approvalMode = mode as ApprovalMode;
     session.allowed.clear();
     session.updatedAt = Date.now();
@@ -772,6 +782,8 @@ await loadSessionsFromDisk();
 await mcp.refresh(config);
 
 // Keep stderr for diagnostics; stdout is reserved for the protocol.
+channel.event('config.changed', publicConfig(config));
+mcp.emitStatuses(config);
 process.stderr.write(`[runemaxx] ready (provider=${config.provider}, maxxHome=${config.maxxHome}, cwd=${config.cwd})\n`);
 
 const reader = Bun.stdin.stream().getReader();

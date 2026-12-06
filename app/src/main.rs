@@ -15,8 +15,10 @@ use state::{
     seed_processes, seed_ui, seed_ui_calc, ChatMessage, Role, State, TurnPhase,
 };
 
-/// One asset for the in-app mark and the window/taskbar icon.
+/// Full logo for in-app branding (splash, sidebar, titlebar).
 const ICON: &[u8] = include_bytes!("../assets/maxx-icon.png");
+/// Compact "M" mark for the OS taskbar / window icon where small sizes need clarity.
+const ICON_MARK: &[u8] = include_bytes!("../assets/maxx-mark.png");
 
 fn setup_logo(state: &mut State, waker: Waker) {
     let cache = ImageCache::new(waker);
@@ -91,9 +93,9 @@ fn main() {
     });
 
     // Rune applies this to the title bar, taskbar and Alt+Tab. It must happen before run(),
-    // while the window is still being created.
+    // while the window is still being created. Use the compact M mark for small-size clarity.
     if !headless {
-        if let Err(error) = rune::set_app_icon(ICON) {
+        if let Err(error) = rune::set_app_icon(ICON_MARK) {
             eprintln!("[runemaxx] app icon: {error}");
         }
     }
@@ -109,6 +111,7 @@ fn main() {
                 bridge.request("session.list", json!({}));
                 bridge.request("workspace.list", json!({}));
                 bridge.request("process.list", json!({}));
+                bridge.request("mcp.list", json!({}));
                 let tick = handle.clone();
                 std::thread::spawn(move || loop {
                     std::thread::sleep(std::time::Duration::from_secs(1));

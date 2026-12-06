@@ -5,8 +5,8 @@ import type { AgentConfig } from './config';
 import { errorMessage } from './protocol';
 import type { ProcessRegistry } from './processes';
 
-/** Ask every time, auto-approve routine actions, or lock every action behind a prompt. */
-export type ApprovalMode = 'ask' | 'auto' | 'locked';
+/** Ask every time, auto-approve routine actions, lock everything, or allow everything (dangerous). */
+export type ApprovalMode = 'ask' | 'auto' | 'locked' | 'full';
 
 export interface ApprovalPolicy {
   mode: ApprovalMode;
@@ -131,6 +131,8 @@ export function toolContext(deps: ToolDeps): ToolContext {
     const sessionId = String(args.sessionId ?? '');
     const policy = deps.policy(sessionId);
     const dangerous = options.dangerous === true;
+    // Full mode allows everything with no prompts (explicitly unsafe, user-enabled).
+    if (policy.mode === 'full') return;
     const key = approvalKey(tool, args, options);
     const forced = dangerous || policy.mode === 'locked';
 
