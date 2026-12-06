@@ -62,6 +62,8 @@ jobs:
 
       - name: Publish
         if: steps.published.outputs.already != 'true'
-        run: npm publish --provenance --access public
+        # Provenance requires a public source repository; this repo is private,
+        # so publish without it (npm rejects the sigstore bundle otherwise).
+        run: npm publish --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
