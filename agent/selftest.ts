@@ -10,6 +10,7 @@ import { DEFAULT_TIMEOUTS } from './config';
 import { ProcessRegistry } from './processes';
 import { createToolRegistry } from './tools';
 import { forwardToolArgs } from './mcp';
+import { anthropicMessages } from './agent';
 import { MAXXUI_CATALOG_ID, applyUiMessage, parseUiAction, parseUiMessage, surfacesFromDisplay } from './ui';
 
 const root = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
@@ -579,6 +580,19 @@ try {
   }
   const declared = forwardToolArgs({ sessionId: 's1' }, new Set(['sessionId']));
   if (declared.sessionId !== 's1') throw new Error('MCP args dropped a declared sessionId');
+
+  // Anthropic needs tool calls/results as content blocks, not OpenAI roles.
+  const converted = anthropicMessages([
+    { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'repo_read_file', arguments: '{"path":"a.ts"}' } }] },
+    { role: 'tool', tool_call_id: 'c1', content: '{"ok":true}' },
+  ]);
+  const toolResult = converted[1]?.content?.[0];
+  if (converted.some((message: any) => message.role === 'tool')
+    || converted[0]?.content?.[0]?.type !== 'tool_use'
+    || toolResult?.type !== 'tool_result'
+    || toolResult?.tool_use_id !== 'c1') {
+    throw new Error('Anthropic message conversion is wrong');
+  }
 
   console.log(
     `PASS: ${expectedTools.length} qflow tools, mock turn (${deltas.length} deltas), retry=ok, ` +

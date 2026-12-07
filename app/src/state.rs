@@ -352,6 +352,11 @@ pub struct State {
     pub auto_approve: bool,
     pub prefer_mcp_tools: bool,
     pub providers: Vec<ProviderInfo>,
+    /// Model IDs fetched live from the active provider (overrides presets when non-empty).
+    pub available_models: Vec<String>,
+    pub models_loading: bool,
+    pub models_error: String,
+    pub custom_model_edit: TextEdit,
     pub sessions: Vec<SessionMeta>,
     pub selected: String,
     pub messages: Vec<ChatMessage>,
@@ -450,6 +455,10 @@ impl Default for State {
             auto_approve: false,
             prefer_mcp_tools: false,
             providers: Vec::new(),
+            available_models: Vec::new(),
+            models_loading: false,
+            models_error: String::new(),
+            custom_model_edit: TextEdit::new(""),
             sessions: Vec::new(),
             selected: String::new(),
             messages: Vec::new(),
@@ -655,6 +664,11 @@ fn apply_timeout_edits(state: &mut State, timeouts: &TimeoutSettings) {
 
 fn apply_config(state: &mut State, value: &Value) {
     if let Some(provider) = value.get("provider").and_then(Value::as_str) {
+        if state.provider != provider {
+            state.available_models.clear();
+            state.models_loading = false;
+            state.models_error.clear();
+        }
         state.provider = provider.to_owned();
     }
     if let Some(model) = value.get("model").and_then(Value::as_str) {
@@ -1203,6 +1217,23 @@ pub fn apply_response(
                 bytes as f64 / 1024.0,
             );
         }
+        "models.list" => {
+            state.models_loading = false;
+            if let Some(error) = result.get("error").and_then(Value::as_str) {
+                state.models_error = error.to_string();
+                state.status = format!("Could not load models: {error}");
+            } else {
+                state.available_models = result.get("models").and_then(Value::as_array)
+                    .map(|models| models.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                    .unwrap_or_default();
+                if state.available_models.is_empty() {
+                    state.models_error = "The provider returned no models.".into();
+                    state.status = "The provider returned no models.".into();
+                } else {
+                    state.status = format!("{} models available", state.available_models.len());
+                }
+            }
+        }
         "session.list" => {
             if let Some(list) = result.as_array() {
                 state.sessions = list.iter().filter_map(|s| serde_json::from_value(s.clone()).ok()).collect();
@@ -1454,6 +1485,9 @@ pub fn set_approval_mode(state: &mut State, mode: ApprovalMode) {
     state.status = format!("Approval: {} - {}", mode.label(), mode.detail());
 }
 pub fn set_provider(state: &mut State, provider: String) {
+    state.available_models.clear();
+    state.models_loading = false;
+    state.models_error.clear();
     let model = state.providers.iter().find(|p| p.id == provider)
         .map(|p| p.default_model.clone())
         .unwrap_or_default();
@@ -1464,10 +1498,33 @@ pub fn set_provider(state: &mut State, provider: String) {
 }
 
 pub fn set_model(state: &mut State, model: String) {
+    state.model = model.clone();
+    state.models_error.clear();
     if let Some(bridge) = bridge(state) {
         bridge.request("config.set", json!({ "model": model }));
     }
     state.status = format!("Model · {model}");
+}
+
+/// Fetch the active provider's live model catalog.
+pub fn refresh_models(state: &mut State) {
+    state.models_loading = true;
+    state.models_error.clear();
+    if let Some(bridge) = bridge(state) {
+        bridge.request("models.list", json!({}));
+    }
+    state.status = "Loading models from the provider...".into();
+}
+
+/// Apply an arbitrary model ID (providers ship new models faster than presets).
+pub fn apply_custom_model(state: &mut State) {
+    let model = state.custom_model_edit.text.trim().to_string();
+    if model.is_empty() {
+        state.status = "Enter a model ID first.".into();
+        return;
+    }
+    state.custom_model_edit = TextEdit::new("");
+    set_model(state, model);
 }
 
 pub fn save_api_key(state: &mut State) {

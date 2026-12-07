@@ -7,7 +7,7 @@
  * OpenAI-compatible, DeepSeek and Anthropic providers.
  */
 import { AsyncNode } from '@fractal-solutions/qflow';
-import { LLMNode, registerLLMAdapter } from '@fractal-solutions/qflow/llm';
+import { AnthropicAdapter, LLMNode, registerLLMAdapter } from '@fractal-solutions/qflow/llm';
 import type { ToolRegistry } from '@fractal-solutions/qflow/tool-spec';
 import type { Channel } from './protocol';
 import type { AgentConfig } from './config';
@@ -129,6 +129,71 @@ export function ensureMockAdapter(): void {
   registerLLMAdapter('mock', new MockAdapter());
   mockRegistered = true;
 }
+
+/**
+ * qflow's Anthropic adapter forwards OpenAI-format messages unchanged. Anthropic
+ * requires tool calls and tool results as content blocks, so translate them at
+ * the provider boundary. The stored session history stays in OpenAI format.
+ */
+export function anthropicMessages(messages: any[]): any[] {
+  const out: any[] = [];
+  const merge = (role: 'user' | 'assistant', content: any) => {
+    const blocks = Array.isArray(content) ? content : [{ type: 'text', text: String(content ?? '') }];
+    const last = out[out.length - 1];
+    if (last?.role === role) {
+      const previous = Array.isArray(last.content) ? last.content : [{ type: 'text', text: String(last.content ?? '') }];
+      last.content = [...previous, ...blocks];
+      return;
+    }
+    out.push({ role, content: blocks });
+  };
+  for (const message of messages ?? []) {
+    if (!message || typeof message !== 'object') continue;
+    if (message.role === 'system') {
+      out.push({ role: 'system', content: String(message.content ?? '') });
+      continue;
+    }
+    if (message.role === 'tool') {
+      const id = String(message.tool_call_id ?? message.toolCallId ?? '');
+      const result = typeof message.content === 'string' ? message.content : JSON.stringify(message.content ?? '');
+      merge('user', [{ type: 'tool_result', tool_use_id: id, content: result }]);
+      continue;
+    }
+    if (message.role === 'assistant') {
+      const blocks: any[] = [];
+      if (typeof message.content === 'string' && message.content) blocks.push({ type: 'text', text: message.content });
+      for (const call of message.tool_calls ?? []) {
+        const id = String(call.id ?? '');
+        const name = call.function?.name ?? call.name ?? '';
+        if (!id || !name) continue;
+        const raw = call.function?.arguments;
+        let input: any = {};
+        try {
+          input = typeof raw === 'string' ? JSON.parse(raw || '{}') : raw ?? {};
+        } catch {
+          input = {};
+        }
+        blocks.push({ type: 'tool_use', id, name, input });
+      }
+      if (blocks.length) merge('assistant', blocks);
+      continue;
+    }
+    merge('user', typeof message.content === 'string' ? message.content : message.content ?? '');
+  }
+  return out;
+}
+
+class MaxxAnthropicAdapter extends AnthropicAdapter {
+  buildPayload(request: any) {
+    const messages = Array.isArray(request.messages)
+      ? request.messages
+      : [{ role: 'user', content: String(request.prompt ?? '') }];
+    return super.buildPayload({ ...request, messages: anthropicMessages(messages) });
+  }
+}
+
+// Replace qflow's default Anthropic adapter with the message-compatible one.
+registerLLMAdapter('anthropic', MaxxAnthropicAdapter);
 
 export function createLLM(config: AgentConfig): LLMNode {
   if (config.mock) ensureMockAdapter();

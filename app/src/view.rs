@@ -22,6 +22,7 @@ use crate::state::{
     request_project_export, restart_process, retry_turn, save_api_key, save_maxx_home,
     save_mcp_server, save_timeouts, save_web_search, cycle_web_search_provider, select_project, select_session, send_prompt, set_approval_mode,
     set_model, set_provider, set_ui_scale, start_process, stop_process, toggle_auto_approve,
+    apply_custom_model, refresh_models,
     toggle_mcp_server, toggle_prefer_mcp_tools, toggle_theme, toggle_ui_panel, tool_label, ApprovalMode, ChatMessage,
     ProcessInfo, Role, SessionMeta, SettingsTab, State, TurnPhase,
 };
@@ -785,8 +786,16 @@ fn settings(s: &State, k: &Kit) -> El {
         }));
 
     let model_buttons = if let Some(current) = s.providers.iter().find(|p| p.id == s.provider) {
+        let mut models: Vec<String> = if s.available_models.is_empty() {
+            current.models.clone()
+        } else {
+            s.available_models.clone()
+        };
+        if !s.model.is_empty() && !models.iter().any(|m| m == &s.model) {
+            models.insert(0, s.model.clone());
+        }
         let mut row_el = row().key("models").gap(5.0).items_center().flex_wrap();
-        for m in &current.models {
+        for m in &models {
             let model = m.clone();
             let selected = s.model == *m;
             row_el = row_el.child(
@@ -798,7 +807,7 @@ fn settings(s: &State, k: &Kit) -> El {
                     .key(format!("model-{}", m.replace(['.', ':', '/'], "-"))),
             );
         }
-        if current.models.is_empty() {
+        if models.is_empty() {
             row_el = row_el.child(text("No models configured").font(k.ty.small).color(dim(k)));
         }
         row_el
@@ -848,9 +857,55 @@ fn settings(s: &State, k: &Kit) -> El {
                             .child(provider_buttons.grow(1.0).min_w(0.0).shrink()),
                     )
                     .child(
-                        row().w_full().min_w(0.0).gap(8.0).items_start()
-                            .child(text("Model").font(k.ty.small_medium).color(soft(k)).w(64.0))
-                            .child(model_buttons.grow(1.0).min_w(0.0).shrink()),
+                        col().w_full().min_w(0.0).gap(5.0)
+                            .child(
+                                row().w_full().min_w(0.0).gap(8.0).items_start()
+                                    .child(text("Model").font(k.ty.small_medium).color(soft(k)).w(64.0))
+                                    .child(model_buttons.grow(1.0).min_w(0.0).shrink())
+                                    .child(
+                                        Button::new(if s.models_loading { "Loading..." } else { "Refresh list" })
+                                            .control_size(ControlSize::Small)
+                                            .variant(ButtonVariant::Ghost)
+                                            .on_press(refresh_models)
+                                            .build(k)
+                                            .key("refresh-models")
+                                            .w(88.0),
+                                    ),
+                            )
+                            .child(
+                                row().w_full().min_w(0.0).gap(6.0).items_center()
+                                    .child(text("Custom").font(k.ty.small_medium).color(soft(k)).w(64.0))
+                                    .child(
+                                        TextInput::new(&s.custom_model_edit)
+                                            .label("Custom model ID")
+                                            .placeholder("Any model ID your provider supports")
+                                            .on_edit(|s: &mut State| &mut s.custom_model_edit)
+                                            .on_submit(|s, _tx| apply_custom_model(s))
+                                            .build(k)
+                                            .key("custom-model")
+                                            .grow(1.0)
+                                            .min_w(0.0),
+                                    )
+                                    .child(
+                                        Button::new("Use model")
+                                            .control_size(ControlSize::Small)
+                                            .variant(ButtonVariant::Outline)
+                                            .on_press(apply_custom_model)
+                                            .build(k)
+                                            .key("apply-custom-model")
+                                            .w(84.0),
+                                    ),
+                            )
+                            .child(
+                                text(if !s.models_error.is_empty() {
+                                    s.models_error.clone()
+                                } else {
+                                    "Presets are shortcuts. Use Custom for newly released models, or Refresh list to load the provider catalog.".into()
+                                })
+                                .font(k.ty.text_xsmall)
+                                .color(if !s.models_error.is_empty() { danger(k) } else { soft(k) })
+                                .w_full().min_w(0.0).wrap(),
+                            ),
                     )
                     .child({
                         let provider_label = current_provider.map(|p| p.label.as_str()).unwrap_or(&s.provider);

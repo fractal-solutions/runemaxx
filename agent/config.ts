@@ -498,6 +498,46 @@ export function llmOptions(config: AgentConfig): Record<string, unknown> {
   };
 }
 
+const MODEL_BASE_URLS: Record<string, string> = {
+  openai: 'https://api.openai.com/v1',
+  'openai-compatible': 'https://api.openai.com/v1',
+  deepseek: 'https://api.deepseek.com',
+  openrouter: 'https://openrouter.ai/api/v1',
+  ollama: 'http://localhost:11434',
+};
+
+/** Ask the configured provider for its current model catalog. */
+export async function listProviderModels(config: AgentConfig): Promise<string[]> {
+  if (config.provider === 'anthropic') {
+    const response = await fetch('https://api.anthropic.com/v1/models?limit=100', {
+      headers: { 'x-api-key': config.apiKey, 'anthropic-version': '2023-06-01' },
+    });
+    if (!response.ok) throw new Error(`Anthropic models request failed (${response.status})`);
+    const data: any = await response.json();
+    return (data.data ?? []).map((model: any) => String(model.id)).filter(Boolean);
+  }
+
+  const base = (config.baseUrl || MODEL_BASE_URLS[config.provider] || '').replace(/\/+$/, '');
+  if (!base) throw new Error(`No models endpoint known for provider ${config.provider}.`);
+  const headers: Record<string, string> = {};
+  if (config.apiKey) headers.Authorization = `Bearer ${config.apiKey}`;
+
+  if (config.provider === 'ollama') {
+    const root = base.replace(/\/api\/chat$/, '');
+    const response = await fetch(`${root}/api/tags`, { headers });
+    if (!response.ok) throw new Error(`Ollama models request failed (${response.status})`);
+    const data: any = await response.json();
+    return (data.models ?? []).map((model: any) => String(model.name)).filter(Boolean);
+  }
+
+  const root = base.replace(/\/chat\/completions$/, '');
+  const response = await fetch(`${root}/models`, { headers });
+  if (!response.ok) throw new Error(`Models request failed (${response.status})`);
+  const data: any = await response.json();
+  return (data.data ?? data.models ?? [])
+    .map((model: any) => String(model.id ?? model.name ?? '')).filter(Boolean);
+}
+
 export function publicConfig(config: AgentConfig) {
   const providerHasKey: Record<string, boolean> = {};
   for (const p of PROVIDERS) {

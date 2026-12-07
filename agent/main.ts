@@ -18,6 +18,7 @@ import {
   normalizeTimeouts,
   normalizeWebSearch,
   providerById,
+  listProviderModels,
   llmOptions,
   publicConfig,
   saveSettings,
@@ -557,6 +558,9 @@ channel
   .on('mcp.list', async () => {
     mcp.emitStatuses(config);
     return { servers: mcp.listStatuses(config) };
+  })
+  .on('models.list', async () => {
+    return { models: await listProviderModels(config) };
   })
   .on('config.set', async params => {
     const next = { ...config };
