@@ -219,7 +219,8 @@ export class CodingAgentNode extends AsyncNode {
       this.deps.llm.setParams({
         messages: session.llmMessages,
         tools,
-        toolChoice: 'auto',
+        // Anthropic Messages API requires tool_choice as an object; OpenAI-compatible providers expect a string.
+        toolChoice: config().provider === 'anthropic' ? { type: 'auto' } : 'auto',
         signal,
         onDelta: ({ delta }: { delta: string }) => {
           if (delta) emit('assistant.delta', { sessionId: session.id, id: messageId, delta });

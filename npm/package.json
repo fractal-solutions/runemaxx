@@ -1,7 +1,7 @@
 {
   "name": "maxxcode",
-  "version": "0.1.9",
-  "releaseTag": "v0.1.5",
+  "version": "0.1.10",
+  "releaseTag": "v0.1.6",
   "description": "Install and launch the Maxx desktop coding agent from GitHub Releases.",
   "type": "module",
   "bin": {

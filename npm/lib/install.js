@@ -21,13 +21,14 @@ function assetFor(platform, arch) {
   return null;
 }
 
-function download(url, dest, redirects = 0) {
+function download(url, dest, redirects = 0, headers = {}) {
   if (redirects > 5) throw new Error(`Too many redirects: ${url}`);
   return new Promise((resolve, reject) => {
-    https.get(url, { headers: { 'User-Agent': 'maxxcode-npm-installer' } }, (res) => {
+    https.get(url, { headers: { 'User-Agent': 'maxxcode-npm-installer', ...headers } }, (res) => {
       if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
         res.resume();
-        resolve(download(res.headers.location, dest, redirects + 1));
+        const nextHeaders = res.headers.location.includes('github.com') ? headers : {};
+        resolve(download(res.headers.location, dest, redirects + 1, nextHeaders));
         return;
       }
       if (res.statusCode !== 200) {
@@ -81,8 +82,10 @@ async function main() {
   mkdirSync(tmpDir, { recursive: true });
   const archivePath = path.join(tmpDir, asset.name);
 
+  const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || process.env.MAXX_GITHUB_TOKEN || '';
+  const headers = token ? { Authorization: `Bearer ${token}` } : {};
   console.log(`[maxxcode] Downloading ${asset.name} (${TAG})...`);
-  await download(url, archivePath);
+  await download(url, archivePath, 0, headers);
 
   console.log('[maxxcode] Extracting...');
   rmSync(installDir, { recursive: true, force: true });
